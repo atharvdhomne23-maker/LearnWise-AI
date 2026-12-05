@@ -50,3 +50,7 @@ npm start
 ## Container / Cloud Run Deployment
 
 A multi-stage `Dockerfile` is included for Node 22 production deployment on Cloud Run or container platforms.
+
+## Vercel Deployment
+
+The Vite build serves the frontend, and `api/[...path].ts` forwards `/api/v1/*` requests to the Express API. Configure `GEMINI_API_KEY` in the Vercel project environment variables to enable AI tutoring and evaluation scenarios. Set `REDIS_URL` for reliable session sharing across serverless instances; the in-memory store is not shared between instances. Redeploy after changing environment variables.
