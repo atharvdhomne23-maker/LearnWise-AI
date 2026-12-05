@@ -1,0 +1,285 @@
+import type {
+  AiEvaluationOutput,
+  ConceptCard,
+  ConversationEntry,
+  SessionStatus,
+  TutoringSession,
+} from '../types/tutoring.ts';
+import crypto from 'node:crypto';
+
+export const MAX_TURNS = 3;
+export const MAX_HINTS = 2;
+export const MAX_CLARIFICATIONS = 2;
+
+export class TutoringRuleError extends Error {
+  public readonly statusCode: number;
+  public readonly code: string;
+
+  constructor(message: string, statusCode: number, code: string) {
+    super(message);
+    this.name = 'TutoringRuleError';
+    this.statusCode = statusCode;
+    this.code = code;
+  }
+}
+
+export function isTerminalStatus(status: SessionStatus): boolean {
+  return status === 'COMPLETED' || status === 'SOLUTION_REVEALED' || status === 'EXHAUSTED';
+}
+
+export function assertCanSubmitAttempt(session: TutoringSession): void {
+  if (session.solutionRevealed || session.status === 'SOLUTION_REVEALED') {
+    throw new TutoringRuleError(
+      'This tutoring run has ended because the solution was revealed. Restart the activity to begin a new run.',
+      409,
+      'SESSION_SOLUTION_REVEALED',
+    );
+  }
+  if (session.status === 'COMPLETED') {
+    throw new TutoringRuleError(
+      'This tutoring run is already completed. View your understanding summary or restart for a fresh attempt.',
+      409,
+      'SESSION_COMPLETED',
+    );
+  }
+  if (session.status === 'EXHAUSTED' || session.turnCount >= session.maxTurns) {
+    throw new TutoringRuleError(
+      'Maximum of 3 learner turns reached for this run. View your summary or restart the activity.',
+      409,
+      'TURN_LIMIT_REACHED',
+    );
+  }
+}
+
+export function assertCanRequestClarification(session: TutoringSession): void {
+  if (isTerminalStatus(session.status)) {
+    throw new TutoringRuleError(
+      'Clarification is unavailable after a tutoring run has ended. Restart the activity to start a new run.',
+      409,
+      'SESSION_TERMINATED',
+    );
+  }
+  if (session.clarificationsUsed >= session.maxClarifications) {
+    throw new TutoringRuleError(
+      'Clarification limit reached for this run. Please submit your reasoning attempt directly.',
+      409,
+      'CLARIFICATION_LIMIT_REACHED',
+    );
+  }
+}
+
+export function assertCanShowSolution(session: TutoringSession): void {
+  if (session.status === 'SOLUTION_REVEALED' && session.solutionRevealed) {
+    throw new TutoringRuleError(
+      'The solution has already been revealed for this run.',
+      409,
+      'SOLUTION_ALREADY_REVEALED',
+    );
+  }
+  if (session.status === 'COMPLETED' || session.status === 'EXHAUSTED') {
+    throw new TutoringRuleError(
+      'This tutoring run has already ended. Open the summary to review the complete explanation.',
+      409,
+      'SESSION_ALREADY_ENDED',
+    );
+  }
+}
+
+function mergeUnique(existing: string[], incoming: string[]): string[] {
+  const seen = new Set(existing.map((s) => s.trim().toLowerCase()));
+  const result = [...existing];
+  for (const item of incoming) {
+    const clean = item.trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push(clean);
+    }
+  }
+  return result;
+}
+
+export function applyAttemptTransition(
+  session: TutoringSession,
+  conceptCard: ConceptCard,
+  learnerResponse: string,
+  aiEval: AiEvaluationOutput,
+): TutoringSession {
+  assertCanSubmitAttempt(session);
+
+  const now = new Date().toISOString();
+  const isClarificationBranch =
+    aiEval.classification === 'unclear' &&
+    session.clarificationsUsed < session.maxClarifications &&
+    session.status !== 'WAITING_FOR_CLARIFICATION';
+
+  const nextTurnCount = isClarificationBranch ? session.turnCount : session.turnCount + 1;
+  const nextClarificationsUsed = isClarificationBranch
+    ? session.clarificationsUsed + 1
+    : session.clarificationsUsed;
+
+  const learnerEntry: ConversationEntry = {
+    id: crypto.randomUUID(),
+    role: 'learner',
+    kind: isClarificationBranch ? 'clarification_request' : 'attempt',
+    content: learnerResponse,
+    turnNumber: nextTurnCount,
+    timestamp: now,
+  };
+
+  let nextStatus: SessionStatus;
+  let hintDelivered: string | null = null;
+  let hintNumber: 1 | 2 | null = null;
+  let nextHintsUsed = session.hintsUsed;
+
+  if (isClarificationBranch) {
+    nextStatus = 'WAITING_FOR_CLARIFICATION';
+  } else if (aiEval.classification === 'correct') {
+    nextStatus = 'COMPLETED';
+  } else if (nextTurnCount >= session.maxTurns) {
+    nextStatus = 'EXHAUSTED';
+  } else {
+    nextStatus = 'ACTIVE';
+  }
+
+  // Strictly enforce max 2 hints on the server, never allowing hints on off-topic, correct, clarification, or final exhausted turn
+  const shouldDeliverHint =
+    !isClarificationBranch &&
+    nextStatus === 'ACTIVE' &&
+    (aiEval.classification === 'partially_correct' || aiEval.classification === 'incorrect') &&
+    nextHintsUsed < session.maxHints &&
+    (aiEval.hint_suggestion !== null || aiEval.classification === 'incorrect' || nextTurnCount === 2);
+
+  if (shouldDeliverHint) {
+    if (nextHintsUsed === 0) {
+      hintNumber = 1;
+      hintDelivered =
+        aiEval.hint_suggestion && aiEval.hint_suggestion.trim().length > 10
+          ? aiEval.hint_suggestion.trim()
+          : conceptCard.hintPlan.hint1.guidance;
+      nextHintsUsed = 1;
+    } else if (nextHintsUsed === 1) {
+      hintNumber = 2;
+      hintDelivered =
+        aiEval.hint_suggestion && aiEval.hint_suggestion.trim().length > 10
+          ? aiEval.hint_suggestion.trim()
+          : conceptCard.hintPlan.hint2.guidance;
+      nextHintsUsed = 2;
+    }
+  }
+
+  const sanitizedSocraticQuestion =
+    nextStatus === 'COMPLETED' || nextStatus === 'EXHAUSTED'
+      ? ''
+      : aiEval.socratic_question.trim() ||
+        'What happens to the search bounds after you compare the middle element to the target?';
+
+  const tutorFeedbackParts = [aiEval.feedback.trim()];
+  if (sanitizedSocraticQuestion) {
+    tutorFeedbackParts.push(sanitizedSocraticQuestion);
+  }
+
+  const tutorEntry: ConversationEntry = {
+    id: crypto.randomUUID(),
+    role: 'tutor',
+    kind: isClarificationBranch ? 'clarification' : 'feedback',
+    content: tutorFeedbackParts.filter(Boolean).join('\n\n'),
+    turnNumber: nextTurnCount,
+    timestamp: now,
+    evaluation: {
+      classification: aiEval.classification,
+      understandingLevel: aiEval.understanding_level,
+      identifiedConcepts: aiEval.identified_concepts,
+      misconceptions: aiEval.misconceptions,
+      socraticQuestion: sanitizedSocraticQuestion,
+      hintDelivered,
+      hintNumber,
+      learningProgress: aiEval.learning_progress,
+    },
+  };
+
+  // Only credit identified concepts if response is not off-topic
+  const updatedIdentified =
+    aiEval.classification === 'off_topic'
+      ? session.identifiedConcepts
+      : mergeUnique(session.identifiedConcepts, aiEval.identified_concepts);
+
+  const updatedMisconceptions = mergeUnique(session.misconceptions, aiEval.misconceptions);
+
+  return {
+    ...session,
+    status: nextStatus,
+    turnCount: nextTurnCount,
+    hintsUsed: nextHintsUsed,
+    clarificationsUsed: nextClarificationsUsed,
+    understandingLevel:
+      aiEval.classification === 'off_topic' ? session.understandingLevel : aiEval.understanding_level,
+    identifiedConcepts: updatedIdentified,
+    misconceptions: updatedMisconceptions,
+    lastProgressNote: aiEval.learning_progress,
+    messages: [...session.messages, learnerEntry, tutorEntry],
+    updatedAt: Date.now(),
+  };
+}
+
+export function applyClarificationTransition(
+  session: TutoringSession,
+  question: string,
+  clarificationAnswer: string,
+): TutoringSession {
+  assertCanRequestClarification(session);
+
+  const now = new Date().toISOString();
+  const learnerEntry: ConversationEntry = {
+    id: crypto.randomUUID(),
+    role: 'learner',
+    kind: 'clarification_request',
+    content: question,
+    turnNumber: session.turnCount,
+    timestamp: now,
+  };
+
+  const tutorEntry: ConversationEntry = {
+    id: crypto.randomUUID(),
+    role: 'tutor',
+    kind: 'clarification',
+    content: clarificationAnswer,
+    turnNumber: session.turnCount,
+    timestamp: now,
+  };
+
+  return {
+    ...session,
+    status: session.turnCount === 0 ? 'READY' : 'ACTIVE',
+    clarificationsUsed: session.clarificationsUsed + 1,
+    messages: [...session.messages, learnerEntry, tutorEntry],
+    updatedAt: Date.now(),
+  };
+}
+
+export function applyShowSolutionTransition(
+  session: TutoringSession,
+  conceptCard: ConceptCard,
+): TutoringSession {
+  assertCanShowSolution(session);
+
+  const now = new Date().toISOString();
+  const solutionEntry: ConversationEntry = {
+    id: crypto.randomUUID(),
+    role: 'tutor',
+    kind: 'solution',
+    content: `${conceptCard.completeSolution.answer}\n\n${conceptCard.completeSolution.reasoningExplanation}`,
+    turnNumber: session.turnCount,
+    timestamp: now,
+  };
+
+  return {
+    ...session,
+    status: 'SOLUTION_REVEALED',
+    solutionRevealed: true,
+    lastProgressNote: 'Complete solution revealed by learner request; tutoring run ended.',
+    messages: [...session.messages, solutionEntry],
+    updatedAt: Date.now(),
+  };
+}

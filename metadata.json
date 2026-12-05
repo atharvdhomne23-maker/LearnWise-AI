@@ -1,0 +1,6 @@
+{
+  "name": "LearnWise AI",
+  "description": "An AI-powered Socratic learning companion that helps learners understand concepts through guided reasoning, progressive hints, and strict tutoring guardrails.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
