@@ -270,6 +270,12 @@ function AppShell() {
 
   return (
     <div className={`min-h-screen flex flex-col ${rootBg}`}>
+      <a
+        href="#main-content"
+        className="sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-white focus:px-4 focus:py-2 focus:text-stone-950 focus:shadow-lg"
+      >
+        Skip to main content
+      </a>
       <TopBar
         currentPage={currentPage}
         onNavigate={handleNavigate}
@@ -289,7 +295,7 @@ function AppShell() {
           />
         )}
 
-        <div className="flex-1 min-w-0">
+        <div id="main-content" tabIndex={-1} className="flex-1 min-w-0">
           {currentPage !== 'study-hub' && errorMessage && (
             <div className="mx-auto mt-5 max-w-[1440px] px-4 sm:px-6 lg:px-8">
               <div

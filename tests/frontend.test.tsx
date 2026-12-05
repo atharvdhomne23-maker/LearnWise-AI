@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App';
 import { binarySearchConceptCard } from '../src/server/concept-cards/binarySearch';
 import { osCpuSchedulingConceptCard } from '../src/server/concept-cards/osCpuScheduling';
@@ -303,10 +303,39 @@ function createMockFetch() {
 }
 
 describe('LearnWise AI Frontend UI & Sandbox Tests', () => {
+  beforeEach(() => {
+    vi.stubGlobal('scrollTo', vi.fn());
+  });
+
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     document.documentElement.classList.remove('dark');
+  });
+
+  it('provides a skip link and marks the active primary navigation destination', async () => {
+    vi.stubGlobal('fetch', createMockFetch());
+    render(<App />);
+
+    const navigation = screen.getByRole('navigation', { name: 'Primary navigation' });
+    expect(screen.getByRole('link', { name: 'Skip to main content' })).toHaveAttribute(
+      'href',
+      '#main-content',
+    );
+    expect(document.getElementById('main-content')).toHaveAttribute('tabindex', '-1');
+    expect(navigation.querySelector('button[aria-current="page"]')).toHaveTextContent(
+      'Overview',
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Learning OS' }));
+
+    await waitFor(() => {
+      expect(navigation.querySelector('button[aria-current="page"]')).toHaveTextContent(
+        'Learning OS',
+      );
+    });
+    expect(screen.getByRole('main')).toBeInTheDocument();
   });
 
   it('supports switching between Editorial Mix, Midnight Bento, and Warm Ivory UIs', async () => {

@@ -87,6 +87,7 @@ export function TopBar({
                 key={item.id}
                 type="button"
                 onClick={() => handleNavClick(item.id)}
+                aria-current={isActive ? 'page' : undefined}
                 className={`text-sm font-medium whitespace-nowrap shrink-0 pb-0.5 border-b-2 transition-colors ${
                   isActive ? activeNavClass : inactiveNavClass
                 }`}
@@ -144,6 +145,7 @@ export function TopBar({
                   key={item.id}
                   type="button"
                   onClick={() => handleNavClick(item.id)}
+                  aria-current={isActive ? 'page' : undefined}
                   className={`flex items-center justify-between rounded-lg px-3 py-2.5 text-left text-sm font-medium ${
                     isDark
                       ? isActive
@@ -209,6 +211,7 @@ export function SidebarRail({
               type="button"
               title={label}
               aria-label={label}
+              aria-current={isActive ? 'page' : undefined}
               onClick={() => onNavigate(id)}
               className={`flex h-10 w-10 items-center justify-center rounded-xl transition-colors ${
                 isDark
