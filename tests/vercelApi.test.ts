@@ -1,7 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import type { Request, Response } from 'express';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import vercelApiHandler from '../api/[...path].ts';
+import vercelApiHandler from '../api/index.ts';
 
 describe('Vercel API function', () => {
   let server: Server;
@@ -33,7 +33,9 @@ describe('Vercel API function', () => {
   });
 
   it('serves health and concept-card API routes through the function handler', async () => {
-    const healthResponse = await fetch(`${baseUrl}/api/v1/health`);
+    const healthResponse = await fetch(
+      `${baseUrl}/api/index?__apiPath=%2Fapi%2Fv1%2Fhealth`,
+    );
     expect(healthResponse.status).toBe(200);
     expect(healthResponse.headers.get('content-type')).toContain('application/json');
     await expect(healthResponse.json()).resolves.toMatchObject({
@@ -41,7 +43,9 @@ describe('Vercel API function', () => {
       service: 'learnwise-ai',
     });
 
-    const cardsResponse = await fetch(`${baseUrl}/api/v1/concept-cards`);
+    const cardsResponse = await fetch(
+      `${baseUrl}/api/index?__apiPath=%2Fapi%2Fv1%2Fconcept-cards`,
+    );
     expect(cardsResponse.status).toBe(200);
     await expect(cardsResponse.json()).resolves.toHaveProperty(
       'conceptCards',

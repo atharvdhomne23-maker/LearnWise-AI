@@ -14,7 +14,34 @@ function getBackendHandler(): Promise<BackendHandler> {
   return backendHandlerPromise;
 }
 
+function restoreApiPath(req: Request): boolean {
+  const requestUrl = new URL(req.url, 'http://localhost');
+  const apiPath = requestUrl.searchParams.get('__apiPath');
+
+  if (!apiPath) {
+    return requestUrl.pathname.startsWith('/api/v1/');
+  }
+
+  if (!apiPath.startsWith('/api/v1/')) {
+    return false;
+  }
+
+  requestUrl.searchParams.delete('__apiPath');
+  req.url = `${apiPath}${requestUrl.search}`;
+  return true;
+}
+
 export default async function handler(req: Request, res: Response): Promise<void> {
+  if (!restoreApiPath(req)) {
+    res.status(404).json({
+      error: {
+        code: 'ENDPOINT_NOT_FOUND',
+        message: 'Requested API endpoint does not exist.',
+      },
+    });
+    return;
+  }
+
   try {
     const backendHandler = await getBackendHandler();
     backendHandler(req, res);

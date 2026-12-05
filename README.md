@@ -53,4 +53,4 @@ A multi-stage `Dockerfile` is included for Node 22 production deployment on Clou
 
 ## Vercel Deployment
 
-The Vite build serves the frontend, and `api/[...path].ts` forwards `/api/v1/*` requests to the Express API. Configure `GEMINI_API_KEY` in the Vercel project environment variables to enable AI tutoring and evaluation scenarios. Set `REDIS_URL` for reliable session sharing across serverless instances; the in-memory store is not shared between instances. Redeploy after changing environment variables.
+The Vite build serves the frontend. `vercel.json` rewrites `/api/v1/*` requests to the Express function in `api/index.ts`. Configure `GEMINI_API_KEY` in the Vercel project environment variables to enable AI tutoring and evaluation scenarios. Set `REDIS_URL` for reliable session sharing across serverless instances; the in-memory store is not shared between instances. Redeploy after changing environment variables.
