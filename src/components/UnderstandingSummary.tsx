@@ -61,7 +61,7 @@ export function UnderstandingSummary({
             No Tutoring Run Yet
           </h1>
           <p className={`mx-auto mt-2 max-w-md text-sm leading-relaxed ${isDark ? 'text-slate-300' : 'text-stone-600'}`}>
-            Your Understanding Summary tracks the Binary Search checkpoints you prove during a
+            Your Understanding Summary tracks the Concept Card checkpoints you prove during a
             session, any misconceptions spotted, and the worked solution once your run ends.
           </p>
           <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
@@ -70,7 +70,7 @@ export function UnderstandingSummary({
               onClick={onStartLearning}
               className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold ${primaryBtn}`}
             >
-              <span>Start Binary Search Activity</span>
+              <span>Start Learning Activity</span>
               <ArrowRight className="h-4 w-4" />
             </button>
           </div>

@@ -1,12 +1,14 @@
 import { AlertCircle } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import { EvaluationLab } from './components/EvaluationLab';
+import { useCallback, useEffect, useState } from 'react';
+import { AnalyticsHistoryPage } from './components/AnalyticsHistoryPage';
 import { LandingPage } from './components/LandingPage';
+import { LearningOsPage } from './components/LearningOsPage';
 import { LearningWorkspace } from './components/LearningWorkspace';
+import { TechLabPage } from './components/TechLabPage';
 import { type AppPage, SidebarRail, TopBar } from './components/TopBar';
-import { UnderstandingSummary } from './components/UnderstandingSummary';
 import { UiThemeProvider, UiThemeSwitcher, useUiTheme } from './context/UiThemeContext';
 import {
+  askOpenQuestion,
   createTutoringSession,
   fetchConceptCards,
   fetchSessionSummary,
@@ -15,46 +17,100 @@ import {
   submitClarificationQuestion,
   submitTutoringAttempt,
 } from './services/apiClient';
-import type { PublicConceptCard, PublicSessionView, SessionSummary } from './types/client';
+import type {
+  PublicConceptCard,
+  PublicSessionView,
+  SessionHistoryEntry,
+  SessionSummary,
+} from './types/client';
 
 function AppShell() {
   const { themeId, isDark } = useUiTheme();
   const [currentPage, setCurrentPage] = useState<AppPage>('overview');
   const [workspaceTab, setWorkspaceTab] = useState<'notes' | 'problem' | 'coding'>('notes');
-  const [defaultCard, setDefaultCard] = useState<PublicConceptCard | null>(null);
+  const [conceptCards, setConceptCards] = useState<PublicConceptCard[]>([]);
+  const [selectedCardId, setSelectedCardId] = useState<string>('binary-search-fundamentals');
   const [conceptCard, setConceptCard] = useState<PublicConceptCard | null>(null);
   const [session, setSession] = useState<PublicSessionView | null>(null);
   // Kept strictly in React memory (never persisted to localStorage/sessionStorage)
   const [sessionToken, setSessionToken] = useState<string>('');
   const [summary, setSummary] = useState<SessionSummary | null>(null);
+  const [history, setHistory] = useState<SessionHistoryEntry[]>([]);
 
   const [isCreatingSession, setIsCreatingSession] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  useEffect(() => {
-    fetchConceptCards()
-      .then((data) => {
-        if (data.conceptCards.length > 0) {
-          setDefaultCard(data.conceptCards[0]);
-        }
-      })
-      .catch(() => {
-        // Non-blocking initial card fetch; fallback copy exists in LandingPage
-      });
+  const upsertHistoryEntry = useCallback(
+    (
+      nextSession: PublicSessionView,
+      card: PublicConceptCard,
+      source: SessionHistoryEntry['source'],
+      summarySnapshot?: SessionSummary,
+    ) => {
+      const entry: SessionHistoryEntry = {
+        sessionId: nextSession.id,
+        conceptCardId: card.id,
+        conceptTitle: card.title,
+        topic: card.topic,
+        source,
+        status: nextSession.status,
+        turnsUsed: nextSession.turnCount,
+        maxTurns: nextSession.maxTurns,
+        hintsUsed: nextSession.hintsUsed,
+        maxHints: nextSession.maxHints,
+        clarificationsUsed: nextSession.clarificationsUsed,
+        understandingLevel: nextSession.understandingLevel,
+        checkpointsDemonstrated: summarySnapshot
+          ? summarySnapshot.checkpointsDemonstrated
+          : nextSession.identifiedConcepts,
+        totalCheckpoints: card.evaluationCheckpoints.length,
+        solutionRevealed: nextSession.solutionRevealed,
+        updatedAt: new Date().toISOString(),
+        summarySnapshot,
+      };
+
+      setHistory((prev) => [entry, ...prev.filter((h) => h.sessionId !== nextSession.id)]);
+    },
+    [],
+  );
+
+  const refreshConceptCards = useCallback(async () => {
+    try {
+      const data = await fetchConceptCards();
+      if (data.conceptCards.length > 0) {
+        setConceptCards(data.conceptCards);
+      }
+    } catch {
+      // Non-blocking initial card fetch
+    }
   }, []);
 
-  const startFreshSession = async (initialTab: 'notes' | 'problem' | 'coding' = 'notes') => {
+  useEffect(() => {
+    void refreshConceptCards();
+  }, [refreshConceptCards]);
+
+  const startFreshSession = async (
+    initialTab: 'notes' | 'problem' | 'coding' = 'notes',
+    overrideCardId?: string,
+    source: SessionHistoryEntry['source'] = 'study-hub',
+  ) => {
+    const targetCardId = overrideCardId ?? selectedCardId;
+    setSelectedCardId(targetCardId);
     setWorkspaceTab(initialTab);
     setIsCreatingSession(true);
     setErrorMessage(null);
     try {
-      const created = await createTutoringSession('binary-search-fundamentals');
+      const created = await createTutoringSession(targetCardId);
       setSession(created.session);
       setSessionToken(created.sessionToken);
       setConceptCard(created.conceptCard);
       setSummary(null);
-      setCurrentPage('workspace');
+      upsertHistoryEntry(created.session, created.conceptCard, source);
+      setCurrentPage('study-hub');
+      if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
     } catch (err) {
       setErrorMessage(
         err instanceof Error ? err.message : 'Unable to start a tutoring session right now.',
@@ -66,29 +122,32 @@ function AppShell() {
 
   const handleNavigate = (page: AppPage) => {
     setErrorMessage(null);
-    if (page === 'workspace' && !session) {
-      void startFreshSession('notes');
-      return;
+    if (page === 'study-hub') {
+      if (!session || session.conceptCardId !== selectedCardId) {
+        void startFreshSession('notes', selectedCardId);
+        return;
+      }
     }
-    if (page === 'summary') {
+    if (page === 'analytics') {
       if (session && sessionToken) {
         void handleViewSummary();
-      } else {
-        setSummary(null);
-        setCurrentPage('summary');
+        return;
       }
+      setCurrentPage('analytics');
       return;
     }
     setCurrentPage(page);
   };
 
   const handleSubmitAttempt = async (text: string) => {
-    if (!session || !sessionToken) return;
+    if (!session || !sessionToken || !conceptCard) return;
     setIsSubmitting(true);
     setErrorMessage(null);
     try {
       const res = await submitTutoringAttempt(session.id, sessionToken, text);
       setSession(res.session);
+
+      let latestSummary: SessionSummary | undefined;
       if (
         res.session.status === 'COMPLETED' ||
         res.session.status === 'EXHAUSTED' ||
@@ -96,7 +155,9 @@ function AppShell() {
       ) {
         const sumRes = await fetchSessionSummary(res.session.id, sessionToken);
         setSummary(sumRes.summary);
+        latestSummary = sumRes.summary;
       }
+      upsertHistoryEntry(res.session, conceptCard, 'study-hub', latestSummary);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Failed to evaluate your response.');
     } finally {
@@ -105,12 +166,13 @@ function AppShell() {
   };
 
   const handleSubmitClarification = async (question: string) => {
-    if (!session || !sessionToken) return;
+    if (!session || !sessionToken || !conceptCard) return;
     setIsSubmitting(true);
     setErrorMessage(null);
     try {
       const res = await submitClarificationQuestion(session.id, sessionToken, question);
       setSession(res.session);
+      upsertHistoryEntry(res.session, conceptCard, 'study-hub');
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Failed to process clarification.');
     } finally {
@@ -118,14 +180,30 @@ function AppShell() {
     }
   };
 
+  const handleAskOpenQuestion = async (question: string) => {
+    if (!session || !sessionToken || !conceptCard) return;
+    setIsSubmitting(true);
+    setErrorMessage(null);
+    try {
+      const res = await askOpenQuestion(session.id, sessionToken, question);
+      setSession(res.session);
+      upsertHistoryEntry(res.session, conceptCard, 'study-hub');
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to answer your question.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   const handleShowSolution = async () => {
-    if (!session || !sessionToken) return;
+    if (!session || !sessionToken || !conceptCard) return;
     setIsSubmitting(true);
     setErrorMessage(null);
     try {
       const res = await revealSolution(session.id, sessionToken);
       setSession(res.session);
       setSummary(res.summary);
+      upsertHistoryEntry(res.session, conceptCard, 'study-hub', res.summary);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Unable to reveal solution.');
     } finally {
@@ -142,13 +220,14 @@ function AppShell() {
         setSession(restarted.session);
         setSessionToken(restarted.sessionToken);
         setConceptCard(restarted.conceptCard);
+        upsertHistoryEntry(restarted.session, restarted.conceptCard, 'study-hub');
       } else {
-        await startFreshSession();
+        await startFreshSession('notes', selectedCardId);
       }
       setSummary(null);
-      setCurrentPage('workspace');
+      setCurrentPage('study-hub');
     } catch {
-      await startFreshSession();
+      await startFreshSession('notes', selectedCardId);
     } finally {
       setIsSubmitting(false);
     }
@@ -157,7 +236,7 @@ function AppShell() {
   const handleViewSummary = async () => {
     if (!session || !sessionToken) {
       setSummary(null);
-      setCurrentPage('summary');
+      setCurrentPage('analytics');
       return;
     }
     setIsSubmitting(true);
@@ -165,7 +244,10 @@ function AppShell() {
     try {
       const res = await fetchSessionSummary(session.id, sessionToken);
       setSummary(res.summary);
-      setCurrentPage('summary');
+      if (conceptCard) {
+        upsertHistoryEntry(session, conceptCard, 'study-hub', res.summary);
+      }
+      setCurrentPage('analytics');
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Unable to load summary.');
     } finally {
@@ -183,7 +265,7 @@ function AppShell() {
   const footerClass = isDark
     ? 'border-white/10 bg-[#0D0C17] text-slate-400'
     : themeId === 'editorial'
-      ? 'border-stone-900/10 bg-[#F6F1E7] text-stone-600'
+      ? 'border-indigo-950/10 bg-[#FAF9FD] text-stone-600'
       : 'border-orange-950/10 bg-[#FFF6F1] text-stone-600';
 
   return (
@@ -191,7 +273,8 @@ function AppShell() {
       <TopBar
         currentPage={currentPage}
         onNavigate={handleNavigate}
-        onStartLearning={() => void startFreshSession('notes')}
+        onStartLearning={() => void startFreshSession('notes', selectedCardId)}
+        isCreatingSession={isCreatingSession}
       />
       <UiThemeSwitcher />
 
@@ -200,64 +283,111 @@ function AppShell() {
           <SidebarRail
             currentPage={currentPage}
             onNavigate={handleNavigate}
-            onRestartOrStart={() => void (session ? handleRestart() : startFreshSession())}
+            onRestartOrStart={() =>
+              void (session ? handleRestart() : startFreshSession('notes', selectedCardId))
+            }
           />
         )}
 
         <div className="flex-1 min-w-0">
-          {currentPage === 'overview' && errorMessage && (
-            <div className="mx-auto mt-6 max-w-[1440px] px-4 sm:px-6 lg:px-8">
+          {currentPage !== 'study-hub' && errorMessage && (
+            <div className="mx-auto mt-5 max-w-[1440px] px-4 sm:px-6 lg:px-8">
               <div
                 role="alert"
-                className={`flex items-center gap-2 rounded-xl border px-4 py-3 text-sm ${
+                className={`flex items-center justify-between gap-2 rounded-xl border px-4 py-3 text-sm ${
                   isDark
                     ? 'border-red-400/30 bg-red-500/10 text-red-200'
                     : 'border-red-300 bg-red-50 text-red-900'
                 }`}
               >
-                <AlertCircle className="h-4 w-4 shrink-0" />
-                <span>{errorMessage}</span>
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="h-4 w-4 shrink-0" />
+                  <span>{errorMessage}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setErrorMessage(null)}
+                  className="text-xs font-semibold underline"
+                >
+                  Dismiss
+                </button>
               </div>
             </div>
           )}
 
           {currentPage === 'overview' && (
             <LandingPage
-              conceptCard={defaultCard}
-              onStartLearning={(tab) => void startFreshSession(tab ?? 'notes')}
-              onOpenEvaluationLab={() => setCurrentPage('evaluation')}
+              conceptCards={conceptCards}
+              selectedCardId={selectedCardId}
+              history={history}
+              onSelectCard={setSelectedCardId}
+              onStartLearning={(tab, cardId) =>
+                void startFreshSession(tab ?? 'notes', cardId ?? selectedCardId)
+              }
+              onOpenLearningOs={() => setCurrentPage('learning-os')}
+              onOpenAnalytics={() => handleNavigate('analytics')}
+              onOpenTech={() => setCurrentPage('tech')}
               isCreatingSession={isCreatingSession}
             />
           )}
 
-          {currentPage === 'workspace' && session && conceptCard && (
+          {currentPage === 'study-hub' && session && conceptCard && (
             <LearningWorkspace
               conceptCard={conceptCard}
+              conceptCards={conceptCards}
               session={session}
               initialTab={workspaceTab}
               isSubmitting={isSubmitting}
               errorMessage={errorMessage}
               onDismissError={() => setErrorMessage(null)}
+              onSelectTopic={(cardId) => void startFreshSession('notes', cardId, 'study-hub')}
               onSubmitAttempt={handleSubmitAttempt}
               onSubmitClarification={handleSubmitClarification}
+              onAskOpenQuestion={handleAskOpenQuestion}
               onShowSolution={handleShowSolution}
               onRestart={handleRestart}
               onViewSummary={handleViewSummary}
             />
           )}
 
-          {currentPage === 'summary' && (
-            <UnderstandingSummary
-              summary={summary}
+          {currentPage === 'learning-os' && (
+            <LearningOsPage
+              conceptCards={conceptCards}
+              onStartTutoringForCard={(cardId, tab) =>
+                void startFreshSession(tab ?? 'notes', cardId, 'learning-os')
+              }
+              onOpenAnalytics={() => handleNavigate('analytics')}
+              onOpenTech={() => setCurrentPage('tech')}
+              isCreatingSession={isCreatingSession}
+            />
+          )}
+
+          {currentPage === 'analytics' && (
+            <AnalyticsHistoryPage
+              conceptCards={conceptCards}
+              history={history}
+              activeSummary={summary}
               hasActiveSession={Boolean(session)}
-              onStartLearning={() => void startFreshSession('notes')}
-              onBackToWorkspace={() => setCurrentPage('workspace')}
+              onStartLearning={(cardId) =>
+                void startFreshSession('notes', cardId ?? selectedCardId)
+              }
+              onBackToWorkspace={() => handleNavigate('study-hub')}
               onRestart={handleRestart}
+              onClearHistory={() => setHistory([])}
               isRestarting={isSubmitting}
             />
           )}
 
-          {currentPage === 'evaluation' && <EvaluationLab />}
+          {currentPage === 'tech' && (
+            <TechLabPage
+              conceptCards={conceptCards}
+              onCardsUpdated={refreshConceptCards}
+              onStartWithCard={(cardId) => void startFreshSession('notes', cardId)}
+              onRecordScenarioRun={(entry) =>
+                setHistory((prev) => [entry, ...prev.filter((h) => h.sessionId !== entry.sessionId)])
+              }
+            />
+          )}
         </div>
       </div>
 

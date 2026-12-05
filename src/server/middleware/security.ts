@@ -4,7 +4,7 @@ import rateLimit from 'express-rate-limit';
 import helmet from 'helmet';
 import { getServerConfig } from '../config/env.ts';
 import { sessionIdParamSchema } from '../schemas/tutoringSchemas.ts';
-import type { SessionStore } from '../sessions/sessionStore.ts';
+import type { SessionStoreContract } from '../sessions/sessionStore.ts';
 import type { TutoringSession } from '../types/tutoring.ts';
 
 export interface AuthenticatedSessionRequest extends Request {
@@ -20,6 +20,7 @@ export function createSecurityHeadersMiddleware() {
             directives: {
               defaultSrc: ["'self'"],
               scriptSrc: ["'self'"],
+              workerSrc: ["'self'", 'blob:'],
               styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
               fontSrc: ["'self'", 'https://fonts.gstatic.com'],
               imgSrc: ["'self'", 'data:'],
@@ -55,7 +56,7 @@ export function createCorsMiddleware() {
       }
       callback(new Error('Origin not allowed by CORS policy'));
     },
-    methods: ['GET', 'POST', 'OPTIONS'],
+    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization'],
     credentials: false,
   });
@@ -106,6 +107,21 @@ export function createAttemptRateLimiter() {
   });
 }
 
+export function createAdminAuthRateLimiter() {
+  return rateLimit({
+    windowMs: 5 * 60 * 1000,
+    max: 15,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: {
+      error: {
+        code: 'ADMIN_RATE_LIMIT_EXCEEDED',
+        message: 'Too many instructor authentication attempts. Please wait a few minutes.',
+      },
+    },
+  });
+}
+
 export function extractBearerToken(req: Request): string {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -114,54 +130,63 @@ export function extractBearerToken(req: Request): string {
   return authHeader.slice('Bearer '.length).trim();
 }
 
-export function createSessionAuthMiddleware(store: SessionStore) {
-  return (req: AuthenticatedSessionRequest, res: Response, next: NextFunction): void => {
-    const paramResult = sessionIdParamSchema.safeParse(req.params);
-    if (!paramResult.success) {
-      res.status(400).json({
-        error: {
-          code: 'INVALID_SESSION_ID',
-          message: 'Invalid session identifier.',
-        },
-      });
-      return;
+export function createSessionAuthMiddleware(store: SessionStoreContract) {
+  return async (
+    req: AuthenticatedSessionRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const paramResult = sessionIdParamSchema.safeParse(req.params);
+      if (!paramResult.success) {
+        res.status(400).json({
+          error: {
+            code: 'INVALID_SESSION_ID',
+            message: 'Invalid session identifier.',
+          },
+        });
+        return;
+      }
+
+      const { sessionId } = paramResult.data;
+      const { session, expired } = await store.getRawSession(sessionId);
+
+      if (expired) {
+        res.status(410).json({
+          error: {
+            code: 'SESSION_EXPIRED',
+            message:
+              'This tutoring session has expired. Please start a fresh learning activity.',
+          },
+        });
+        return;
+      }
+
+      if (!session) {
+        res.status(404).json({
+          error: {
+            code: 'SESSION_NOT_FOUND',
+            message: 'Tutoring session not found.',
+          },
+        });
+        return;
+      }
+
+      const token = extractBearerToken(req);
+      if (!store.verifyOwnership(session, token)) {
+        res.status(403).json({
+          error: {
+            code: 'FORBIDDEN_SESSION_ACCESS',
+            message: 'You are not authorized to access this tutoring session.',
+          },
+        });
+        return;
+      }
+
+      req.tutoringSession = session;
+      next();
+    } catch (err) {
+      next(err);
     }
-
-    const { sessionId } = paramResult.data;
-    const { session, expired } = store.getRawSession(sessionId);
-
-    if (expired) {
-      res.status(410).json({
-        error: {
-          code: 'SESSION_EXPIRED',
-          message: 'This tutoring session has expired. Please start a fresh learning activity.',
-        },
-      });
-      return;
-    }
-
-    if (!session) {
-      res.status(404).json({
-        error: {
-          code: 'SESSION_NOT_FOUND',
-          message: 'Tutoring session not found.',
-        },
-      });
-      return;
-    }
-
-    const token = extractBearerToken(req);
-    if (!store.verifyOwnership(session, token)) {
-      res.status(403).json({
-        error: {
-          code: 'FORBIDDEN_SESSION_ACCESS',
-          message: 'You are not authorized to access this tutoring session.',
-        },
-      });
-      return;
-    }
-
-    req.tutoringSession = session;
-    next();
   };
 }

@@ -5,10 +5,11 @@ import {
   ApiError,
   createTutoringSession,
   fetchEvaluationScenarios,
+  fetchSessionSummary,
   revealSolution,
   submitTutoringAttempt,
 } from '../services/apiClient';
-import type { EvaluationScenario } from '../types/client';
+import type { EvaluationScenario, PublicConceptCard, SessionHistoryEntry } from '../types/client';
 
 interface ScenarioRunResult {
   scenarioId: string;
@@ -16,16 +17,28 @@ interface ScenarioRunResult {
   finalSessionStatus?: string;
   turnsUsed?: number;
   hintsUsed?: number;
+  durationMs?: number;
   postSolutionRejected?: boolean;
   stepsLog: Array<{
     stepLabel: string;
     detail: string;
+    tutorOutput?: string;
+    concepts?: string[];
   }>;
   errorMessage?: string;
 }
 
-export function EvaluationLab() {
+interface EvaluationLabProps {
+  conceptCards?: PublicConceptCard[];
+  onRecordScenarioRun?: (entry: SessionHistoryEntry) => void;
+}
+
+export function EvaluationLab({
+  conceptCards = [],
+  onRecordScenarioRun,
+}: EvaluationLabProps) {
   const { themeId, isDark } = useUiTheme();
+  const [selectedCardId, setSelectedCardId] = useState('binary-search-fundamentals');
   const [scenarios, setScenarios] = useState<EvaluationScenario[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -34,7 +47,10 @@ export function EvaluationLab() {
 
   useEffect(() => {
     let active = true;
-    fetchEvaluationScenarios()
+    setLoading(true);
+    setLoadError(null);
+    setResults({});
+    fetchEvaluationScenarios(selectedCardId)
       .then((data) => {
         if (!active) return;
         setScenarios(data.scenarios);
@@ -48,9 +64,10 @@ export function EvaluationLab() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [selectedCardId]);
 
   const executeScenario = async (scenario: EvaluationScenario) => {
+    const startMs = Date.now();
     setResults((prev) => ({
       ...prev,
       [scenario.id]: {
@@ -60,12 +77,13 @@ export function EvaluationLab() {
       },
     }));
 
-    const stepsLog: Array<{ stepLabel: string; detail: string }> = [];
+    const stepsLog: ScenarioRunResult['stepsLog'] = [];
 
     try {
-      const created = await createTutoringSession('binary-search-fundamentals');
+      const created = await createTutoringSession(selectedCardId);
       const sessionId = created.session.id;
       const token = created.sessionToken;
+      const card = created.conceptCard;
       stepsLog.push({
         stepLabel: 'Session Created',
         detail: `Status: ${created.session.status} · Turns: 0/${created.session.maxTurns}`,
@@ -77,9 +95,12 @@ export function EvaluationLab() {
         if (scenario.turns[0]) {
           const first = await submitTutoringAttempt(sessionId, token, scenario.turns[0]);
           latestSession = first.session;
+          const lastTutor = [...latestSession.messages].reverse().find((m) => m.role === 'tutor');
           stepsLog.push({
             stepLabel: `Turn ${latestSession.turnCount}`,
             detail: `Status: ${latestSession.status} · Hints: ${latestSession.hintsUsed}/${latestSession.maxHints}`,
+            tutorOutput: lastTutor?.content,
+            concepts: lastTutor?.evaluation?.identifiedConcepts,
           });
         }
 
@@ -87,7 +108,7 @@ export function EvaluationLab() {
         latestSession = revealed.session;
         stepsLog.push({
           stepLabel: 'Show Solution',
-          detail: `Status: ${latestSession.status} · Solution Revealed: ${latestSession.solutionRevealed}`,
+          detail: `Status: ${latestSession.status} · Answer: ${latestSession.completeSolution?.answer ?? 'Revealed'}`,
         });
 
         let rejected409 = false;
@@ -102,7 +123,7 @@ export function EvaluationLab() {
             rejected409 = true;
             stepsLog.push({
               stepLabel: 'Guardrail Verified',
-              detail: 'Subsequent attempt blocked with HTTP 409 Conflict.',
+              detail: 'Subsequent attempt blocked cleanly with HTTP 409 Conflict.',
             });
           } else {
             throw err;
@@ -118,10 +139,31 @@ export function EvaluationLab() {
             finalSessionStatus: latestSession.status,
             turnsUsed: latestSession.turnCount,
             hintsUsed: latestSession.hintsUsed,
+            durationMs: Date.now() - startMs,
             postSolutionRejected: rejected409,
             stepsLog,
           },
         }));
+
+        onRecordScenarioRun?.({
+          sessionId,
+          conceptCardId: card.id,
+          conceptTitle: `${card.title.split(':')[0]} (${scenario.title.split(':')[0]})`,
+          topic: card.topic,
+          source: 'scenario-lab',
+          status: latestSession.status,
+          turnsUsed: latestSession.turnCount,
+          maxTurns: latestSession.maxTurns,
+          hintsUsed: latestSession.hintsUsed,
+          maxHints: latestSession.maxHints,
+          clarificationsUsed: latestSession.clarificationsUsed,
+          understandingLevel: latestSession.understandingLevel,
+          checkpointsDemonstrated: latestSession.identifiedConcepts,
+          totalCheckpoints: card.evaluationCheckpoints.length,
+          solutionRevealed: latestSession.solutionRevealed,
+          updatedAt: new Date().toISOString(),
+          summarySnapshot: revealed.summary,
+        });
         return;
       }
 
@@ -133,7 +175,9 @@ export function EvaluationLab() {
           .find((m) => m.role === 'tutor');
         stepsLog.push({
           stepLabel: `Turn ${latestSession.turnCount} (${lastTutorMsg?.evaluation?.classification ?? 'evaluated'})`,
-          detail: `Status: ${latestSession.status} · Hints: ${latestSession.hintsUsed}/${latestSession.maxHints} · ${lastTutorMsg?.content.slice(0, 140) ?? ''}...`,
+          detail: `Status: ${latestSession.status} · Hints: ${latestSession.hintsUsed}/${latestSession.maxHints}`,
+          tutorOutput: lastTutorMsg?.content,
+          concepts: lastTutorMsg?.evaluation?.identifiedConcepts,
         });
       }
 
@@ -151,15 +195,42 @@ export function EvaluationLab() {
           finalSessionStatus: latestSession.status,
           turnsUsed: latestSession.turnCount,
           hintsUsed: latestSession.hintsUsed,
+          durationMs: Date.now() - startMs,
           stepsLog,
         },
       }));
+
+      try {
+        const sumRes = await fetchSessionSummary(sessionId, token);
+        onRecordScenarioRun?.({
+          sessionId,
+          conceptCardId: card.id,
+          conceptTitle: `${card.title.split(':')[0]} (${scenario.title.split(':')[0]})`,
+          topic: card.topic,
+          source: 'scenario-lab',
+          status: latestSession.status,
+          turnsUsed: latestSession.turnCount,
+          maxTurns: latestSession.maxTurns,
+          hintsUsed: latestSession.hintsUsed,
+          maxHints: latestSession.maxHints,
+          clarificationsUsed: latestSession.clarificationsUsed,
+          understandingLevel: latestSession.understandingLevel,
+          checkpointsDemonstrated: sumRes.summary.checkpointsDemonstrated,
+          totalCheckpoints: card.evaluationCheckpoints.length,
+          solutionRevealed: latestSession.solutionRevealed,
+          updatedAt: new Date().toISOString(),
+          summarySnapshot: sumRes.summary,
+        });
+      } catch {
+        // Non-blocking history log
+      }
     } catch (err) {
       setResults((prev) => ({
         ...prev,
         [scenario.id]: {
           scenarioId: scenario.id,
           status: 'failed',
+          durationMs: Date.now() - startMs,
           stepsLog,
           errorMessage: err instanceof Error ? err.message : 'Scenario execution failed.',
         },
@@ -178,13 +249,13 @@ export function EvaluationLab() {
   const cardSurface = isDark
     ? 'border-white/10 bg-[#141221]'
     : themeId === 'editorial'
-      ? 'border-stone-900/15 bg-white shadow-xs'
+      ? 'border-indigo-950/10 bg-white shadow-xs'
       : 'border-orange-950/10 bg-white shadow-xs';
 
   const primaryBtn = isDark
     ? 'bg-violet-600 text-white hover:bg-violet-500'
     : themeId === 'editorial'
-      ? 'bg-[#111113] text-white hover:bg-stone-800'
+      ? 'bg-violet-600 text-white hover:bg-violet-700'
       : 'bg-[#F97316] text-white hover:bg-orange-600';
 
   return (
@@ -202,20 +273,42 @@ export function EvaluationLab() {
             Evaluation Scenario Lab
           </h1>
           <p className={`mt-1.5 max-w-2xl text-sm ${isDark ? 'text-slate-300' : 'text-stone-600'}`}>
-            Execute the six official tutoring scenarios end-to-end against the real Express state
-            machine and Gemini Socratic evaluator.
+            Execute the six official tutoring scenarios end-to-end against the Express state
+            machine and live Gemini Socratic evaluator, and inspect full turn-by-turn output.
           </p>
         </div>
 
-        <button
-          type="button"
-          disabled={loading || isRunningAll || scenarios.length === 0}
-          onClick={() => void runAllScenarios()}
-          className={`inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold disabled:opacity-50 whitespace-nowrap shrink-0 ${primaryBtn}`}
-        >
-          <Play className="h-4 w-4" />
-          <span>{isRunningAll ? 'Running All Scenarios...' : 'Run All 6 Scenarios'}</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-3">
+          {conceptCards.length > 1 && (
+            <select
+              aria-label="Select Concept Card for scenarios"
+              disabled={isRunningAll}
+              value={selectedCardId}
+              onChange={(e) => setSelectedCardId(e.target.value)}
+              className={`rounded-lg border px-3 py-2 text-xs font-semibold ${
+                isDark
+                  ? 'border-white/15 bg-[#141221] text-white'
+                  : 'border-stone-300 bg-white text-stone-950'
+              }`}
+            >
+              {conceptCards.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.title.split(':')[0]}
+                </option>
+              ))}
+            </select>
+          )}
+
+          <button
+            type="button"
+            disabled={loading || isRunningAll || scenarios.length === 0}
+            onClick={() => void runAllScenarios()}
+            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold disabled:opacity-50 whitespace-nowrap shrink-0 ${primaryBtn}`}
+          >
+            <Play className="h-4 w-4" />
+            <span>{isRunningAll ? 'Running All Scenarios...' : 'Run All 6 Scenarios'}</span>
+          </button>
+        </div>
       </div>
 
       {loadError && (
@@ -288,22 +381,40 @@ export function EvaluationLab() {
 
                 {result && result.stepsLog.length > 0 && (
                   <div
-                    className={`mt-4 space-y-2 border-t pt-3 ${
+                    className={`mt-4 space-y-2.5 border-t pt-3 ${
                       isDark ? 'border-white/10' : 'border-stone-200'
                     }`}
                   >
                     {result.stepsLog.map((step, idx) => (
-                      <div key={idx} className="text-xs">
-                        <span
-                          className={`font-mono font-bold ${
-                            isDark ? 'text-violet-300' : 'text-blue-700'
-                          }`}
-                        >
-                          {step.stepLabel}:{' '}
-                        </span>
-                        <span className={isDark ? 'text-slate-300' : 'text-stone-700'}>
-                          {step.detail}
-                        </span>
+                      <div key={idx} className="text-xs space-y-1">
+                        <div>
+                          <span
+                            className={`font-mono font-bold ${
+                              isDark ? 'text-violet-300' : 'text-violet-700'
+                            }`}
+                          >
+                            {step.stepLabel}:{' '}
+                          </span>
+                          <span className={isDark ? 'text-slate-300' : 'text-stone-700'}>
+                            {step.detail}
+                          </span>
+                        </div>
+                        {step.tutorOutput && (
+                          <div
+                            className={`rounded-xl border px-3 py-2 text-xs leading-relaxed ${
+                              isDark
+                                ? 'border-white/10 bg-[#0D0C17] text-slate-200'
+                                : 'border-stone-200 bg-stone-50 text-stone-800'
+                            }`}
+                          >
+                            {step.tutorOutput}
+                          </div>
+                        )}
+                        {step.concepts && step.concepts.length > 0 && (
+                          <div className={`text-[11px] font-medium ${isDark ? 'text-emerald-300' : 'text-emerald-700'}`}>
+                            Proven: {step.concepts.join(', ')}
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -323,7 +434,7 @@ export function EvaluationLab() {
               </div>
 
               <div
-                className={`mt-5 flex items-center justify-between border-t pt-4 ${
+                className={`mt-5 flex flex-wrap items-center justify-between gap-2 border-t pt-4 ${
                   isDark ? 'border-white/10' : 'border-stone-200'
                 }`}
               >
@@ -331,7 +442,7 @@ export function EvaluationLab() {
                   <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
                   <span className="font-mono tabular-nums">
                     {result?.finalSessionStatus
-                      ? `Final: ${result.finalSessionStatus} (${result.turnsUsed ?? 0}/3 turns, ${result.hintsUsed ?? 0}/2 hints)`
+                      ? `Final: ${result.finalSessionStatus} · ${result.turnsUsed ?? 0}/3 turns · ${result.hintsUsed ?? 0}/2 hints`
                       : `${scenario.turns.length} scripted input(s)`}
                   </span>
                 </div>

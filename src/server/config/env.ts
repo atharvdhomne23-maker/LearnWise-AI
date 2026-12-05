@@ -3,9 +3,13 @@ export interface ServerConfig {
   nodeEnv: string;
   geminiApiKey: string;
   geminiModel: string;
+  aiFallbackModel: string;
   sessionTtlMs: number;
   allowedOrigins: string[];
   aiTimeoutMs: number;
+  redisUrl: string;
+  adminAccessCode: string;
+  adminSigningSecret: string;
 }
 
 export function getServerConfig(): ServerConfig {
@@ -27,8 +31,14 @@ export function getServerConfig(): ServerConfig {
     nodeEnv: process.env.NODE_ENV ?? 'development',
     geminiApiKey: (process.env.GEMINI_API_KEY ?? '').trim(),
     geminiModel: (process.env.GEMINI_MODEL ?? 'gemini-4-hydrogen').trim() || 'gemini-4-hydrogen',
+    aiFallbackModel:
+      (process.env.GEMINI_FALLBACK_MODEL ?? 'gemini-3.1-flash-lite').trim() ||
+      'gemini-3.1-flash-lite',
     sessionTtlMs: Number.isFinite(parsedTtl) && parsedTtl >= 60_000 ? parsedTtl : 1_800_000,
     allowedOrigins,
-    aiTimeoutMs: 45_000,
+    aiTimeoutMs: 16_000,
+    redisUrl: (process.env.REDIS_URL ?? '').trim(),
+    adminAccessCode: (process.env.ADMIN_ACCESS_CODE ?? '').trim(),
+    adminSigningSecret: (process.env.ADMIN_SIGNING_SECRET ?? '').trim(),
   };
 }

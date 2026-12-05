@@ -2,8 +2,10 @@ import {
   AlertCircle,
   ArrowRight,
   BookOpen,
+  Check,
   CheckCircle2,
   Code2,
+  Copy,
   Eye,
   HelpCircle,
   Lightbulb,
@@ -11,13 +13,15 @@ import {
   RotateCcw,
   Send,
   ShieldAlert,
+  Sparkles,
   XCircle,
 } from 'lucide-react';
 import { type FormEvent, useEffect, useState } from 'react';
 import { z } from 'zod';
 import { useUiTheme } from '../context/UiThemeContext';
 import type { PublicConceptCard, PublicSessionView, SessionStatus } from '../types/client';
-import { BinarySearchVisualizer } from './BinarySearchVisualizer';
+import { ConceptSandboxRunner } from './ConceptSandboxRunner';
+import { ConceptVisualizer } from './ConceptVisualizer';
 import { CheckpointVerticalBars, TurnCapsuleStrip } from './TactileVisuals';
 
 const attemptSchema = z
@@ -32,15 +36,31 @@ const clarificationSchema = z
   .min(3, 'Please enter a brief question (minimum 3 characters).')
   .max(600, 'Clarification question must be 600 characters or fewer.');
 
+const openAskSchema = z
+  .string()
+  .trim()
+  .min(1, 'Please enter any coding problem or question.')
+  .max(4000, 'Please keep your question under 4,000 characters.');
+
+const BINARY_SEARCH_QUICK_PROMPTS = [
+  'Write Binary Search in Python and C++ with comments',
+  'Solve Search in Rotated Sorted Array (LeetCode 33) with full code',
+  'Solve 0/1 Knapsack Dynamic Programming in Java',
+  'Explain how DFS vs BFS works with code examples',
+];
+
 interface LearningWorkspaceProps {
   conceptCard: PublicConceptCard;
+  conceptCards?: PublicConceptCard[];
   session: PublicSessionView;
   initialTab?: 'notes' | 'problem' | 'coding';
   isSubmitting: boolean;
   errorMessage: string | null;
   onDismissError: () => void;
+  onSelectTopic?: (cardId: string) => void;
   onSubmitAttempt: (text: string) => Promise<void>;
   onSubmitClarification: (question: string) => Promise<void>;
+  onAskOpenQuestion?: (question: string) => Promise<void>;
   onShowSolution: () => Promise<void>;
   onRestart: () => Promise<void>;
   onViewSummary: () => Promise<void>;
@@ -106,20 +126,29 @@ function getClassificationLabel(classification: string): string {
 
 export function LearningWorkspace({
   conceptCard,
+  conceptCards = [],
   session,
   initialTab = 'notes',
   isSubmitting,
   errorMessage,
   onDismissError,
+  onSelectTopic,
   onSubmitAttempt,
   onSubmitClarification,
+  onAskOpenQuestion,
   onShowSolution,
   onRestart,
   onViewSummary,
 }: LearningWorkspaceProps) {
   const { themeId, isDark } = useUiTheme();
+  const isBinarySearch = conceptCard.id === 'binary-search-fundamentals';
   const [activeTab, setActiveTab] = useState<'notes' | 'problem' | 'coding'>(initialTab);
+  const [tutorMode, setTutorMode] = useState<'open-qa' | 'socratic'>(
+    isBinarySearch ? 'open-qa' : 'socratic',
+  );
   const [responseInput, setResponseInput] = useState('');
+  const [openQuestionInput, setOpenQuestionInput] = useState('');
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [clarifyMode, setClarifyMode] = useState(false);
   const [clarifyInput, setClarifyInput] = useState('');
@@ -127,6 +156,12 @@ export function LearningWorkspace({
   useEffect(() => {
     setActiveTab(initialTab);
   }, [initialTab]);
+
+  useEffect(() => {
+    setTutorMode(conceptCard.id === 'binary-search-fundamentals' ? 'open-qa' : 'socratic');
+    setValidationError(null);
+    setClarifyMode(false);
+  }, [conceptCard.id]);
 
   const isTerminal =
     session.status === 'COMPLETED' ||
@@ -146,13 +181,13 @@ export function LearningWorkspace({
   const cardSurface = isDark
     ? 'border-white/10 bg-[#141221]'
     : themeId === 'editorial'
-      ? 'border-stone-900/15 bg-white shadow-xs'
+      ? 'border-indigo-950/10 bg-white shadow-xs'
       : 'border-orange-950/10 bg-white shadow-xs';
 
   const primaryBtn = isDark
     ? 'bg-violet-600 text-white hover:bg-violet-500'
     : themeId === 'editorial'
-      ? 'bg-[#111113] text-white hover:bg-stone-800'
+      ? 'bg-violet-600 text-white hover:bg-violet-700'
       : 'bg-[#F97316] text-white hover:bg-orange-600';
 
   const secondaryBtn = isDark
@@ -190,8 +225,73 @@ export function LearningWorkspace({
     setClarifyMode(false);
   };
 
+  const handleOpenAskSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!onAskOpenQuestion) return;
+    setValidationError(null);
+    onDismissError();
+
+    const parsed = openAskSchema.safeParse(openQuestionInput);
+    if (!parsed.success) {
+      setValidationError(parsed.error.issues[0]?.message ?? 'Invalid question.');
+      return;
+    }
+
+    await onAskOpenQuestion(parsed.data);
+    setOpenQuestionInput('');
+  };
+
+  const handleCopyCode = async (msgId: string, code: string) => {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard) {
+        await navigator.clipboard.writeText(code);
+        setCopiedMsgId(msgId);
+        setTimeout(() => setCopiedMsgId((prev) => (prev === msgId ? null : prev)), 1500);
+      }
+    } catch {
+      // Non-blocking clipboard helper
+    }
+  };
+
   return (
     <main className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8">
+      {/* Study Hub Topic Bar */}
+      {conceptCards.length > 1 && onSelectTopic && (
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+          <div className={`text-xs font-semibold ${isDark ? 'text-slate-300' : 'text-stone-700'}`}>
+            Study Hub Topic Track
+          </div>
+          <div
+            role="group"
+            aria-label="Switch Study Hub Concept Card"
+            className={`flex flex-wrap items-center gap-1 rounded-xl border p-1 ${
+              isDark ? 'border-white/10 bg-white/[0.04]' : 'border-stone-200 bg-white'
+            }`}
+          >
+            {conceptCards.map((c) => {
+              const active = c.id === conceptCard.id;
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={() => onSelectTopic(c.id)}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    active
+                      ? primaryBtn
+                      : isDark
+                        ? 'text-slate-300 hover:text-white'
+                        : 'text-stone-700 hover:text-stone-950'
+                  }`}
+                >
+                  {c.title.split(':')[0]}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Workspace Header */}
       <div
         className={`mb-6 flex flex-col gap-3 border-b pb-5 sm:flex-row sm:items-end sm:justify-between ${
@@ -200,7 +300,7 @@ export function LearningWorkspace({
       >
         <div>
           <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-stone-600'}`}>
-            {conceptCard.topic} · {conceptCard.difficulty} · {conceptCard.estimatedMinutes} min
+            Study Hub · {conceptCard.topic} · {conceptCard.difficulty} · {conceptCard.estimatedMinutes} min
           </p>
           <h1
             className={`mt-1 font-display text-2xl font-bold tracking-tight ${
@@ -220,16 +320,14 @@ export function LearningWorkspace({
             <RotateCcw className="h-3.5 w-3.5" />
             <span>Restart Activity</span>
           </button>
-          {isTerminal && (
-            <button
-              type="button"
-              onClick={() => void onViewSummary()}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold whitespace-nowrap ${primaryBtn}`}
-            >
-              <span>View Understanding Summary</span>
-              <ArrowRight className="h-3.5 w-3.5" />
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => void onViewSummary()}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold whitespace-nowrap ${primaryBtn}`}
+          >
+            <span>View Summary & Analytics</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
         </div>
       </div>
 
@@ -237,7 +335,7 @@ export function LearningWorkspace({
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-12 xl:items-start">
         {/* Column 1: Interactive Visualizer + Concept Card Notes */}
         <div className="space-y-5 xl:col-span-4">
-          <BinarySearchVisualizer />
+          <ConceptVisualizer conceptCard={conceptCard} />
 
           <section aria-label="Concept Card Material" className={`rounded-2xl border p-5 ${cardSurface}`}>
             <div
@@ -296,7 +394,7 @@ export function LearningWorkspace({
 
                 <div className={`border-t pt-3.5 ${isDark ? 'border-white/10' : 'border-stone-200'}`}>
                   <h3 className={`font-display text-xs font-bold ${isDark ? 'text-white' : 'text-stone-950'}`}>
-                    How Binary Search Works
+                    How It Works
                   </h3>
                   <p className="mt-1">{conceptCard.learningNotes.whatItIs}</p>
                   <ol className="mt-2 list-decimal space-y-1.5 pl-4">
@@ -309,7 +407,7 @@ export function LearningWorkspace({
                 <div className={`space-y-3 border-t pt-3.5 ${isDark ? 'border-white/10' : 'border-stone-200'}`}>
                   <div>
                     <h3 className={`font-semibold ${isDark ? 'text-white' : 'text-stone-950'}`}>
-                      Why Sorted Data Is Required
+                      Core Precondition
                     </h3>
                     <p className={`mt-1 ${isDark ? 'text-slate-400' : 'text-stone-600'}`}>
                       {conceptCard.learningNotes.whySortedRequired}
@@ -317,7 +415,7 @@ export function LearningWorkspace({
                   </div>
                   <div>
                     <h3 className={`font-semibold ${isDark ? 'text-white' : 'text-stone-950'}`}>
-                      Range Reduction & Termination
+                      Progress & Termination
                     </h3>
                     <p className={`mt-1 ${isDark ? 'text-slate-400' : 'text-stone-600'}`}>
                       {conceptCard.learningNotes.rangeReduction} {conceptCard.learningNotes.termination}
@@ -325,7 +423,7 @@ export function LearningWorkspace({
                   </div>
                   <div>
                     <h3 className={`font-semibold ${isDark ? 'text-white' : 'text-stone-950'}`}>
-                      Time Complexity
+                      Complexity
                     </h3>
                     <p className={`mt-1 ${isDark ? 'text-slate-400' : 'text-stone-600'}`}>
                       {conceptCard.learningNotes.timeComplexity}
@@ -369,25 +467,13 @@ export function LearningWorkspace({
             )}
 
             {activeTab === 'coding' && (
-              <div className={`mt-4 space-y-3 text-xs ${isDark ? 'text-slate-300' : 'text-stone-700'}`}>
-                <div className={`flex items-center gap-2 ${isDark ? 'text-white' : 'text-stone-950'}`}>
-                  <Code2 className={`h-4 w-4 shrink-0 ${isDark ? 'text-violet-300' : 'text-blue-700'}`} />
-                  <h2 className="font-display text-sm font-bold">
-                    {conceptCard.codingExtension.title}
-                  </h2>
-                </div>
-                <p className={`leading-relaxed ${isDark ? 'text-slate-400' : 'text-stone-600'}`}>
-                  {conceptCard.codingExtension.prompt} (Non-executing study view.)
-                </p>
-                <pre className="overflow-x-auto rounded-xl border border-stone-800 bg-[#0D0C17] p-3.5 font-mono text-[11px] leading-relaxed text-slate-200">
-                  <code>{conceptCard.codingExtension.starterSnippet}</code>
-                </pre>
-                <ul className={`list-disc space-y-1 pl-4 ${isDark ? 'text-slate-400' : 'text-stone-600'}`}>
-                  {conceptCard.codingExtension.keyInvariantNotes.map((note, i) => (
-                    <li key={i}>{note}</li>
-                  ))}
-                </ul>
-              </div>
+              <ConceptSandboxRunner
+                conceptCardId={conceptCard.id}
+                title={conceptCard.codingExtension.title}
+                prompt={conceptCard.codingExtension.prompt}
+                starterSnippet={conceptCard.codingExtension.starterSnippet}
+                keyInvariantNotes={conceptCard.codingExtension.keyInvariantNotes}
+              />
             )}
           </section>
         </div>
@@ -530,7 +616,7 @@ export function LearningWorkspace({
         {/* Column 3: Socratic AI Tutor Conversation & Input */}
         <div className="xl:col-span-5">
           <section aria-label="Socratic Tutoring Panel" className={`flex flex-col rounded-2xl border ${cardSurface}`}>
-            {/* Active Problem Header */}
+            {/* Active Problem / Mode Header */}
             <div
               className={`rounded-t-2xl border-b px-5 py-4 ${
                 isDark
@@ -540,13 +626,15 @@ export function LearningWorkspace({
                     : 'border-orange-950/10 bg-[#FFF0E8]'
               }`}
             >
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2
                   className={`font-display text-sm font-bold ${
                     isDark || themeId === 'editorial' ? 'text-white' : 'text-stone-950'
                   }`}
                 >
-                  Socratic AI Tutor
+                  {isBinarySearch && tutorMode === 'open-qa'
+                    ? 'AI Coding & Open Q&A Assistant'
+                    : 'Socratic AI Tutor'}
                 </h2>
                 <span
                   className={`font-mono text-[11px] font-semibold tabular-nums ${
@@ -557,12 +645,64 @@ export function LearningWorkspace({
                         : 'text-orange-700'
                   }`}
                 >
-                  Turn {Math.min(session.turnCount + (isTerminal ? 0 : 1), session.maxTurns)} of{' '}
-                  {session.maxTurns}
+                  {isBinarySearch && tutorMode === 'open-qa'
+                    ? 'Unlimited Q&A · Any Code'
+                    : `Turn ${Math.min(session.turnCount + (isTerminal ? 0 : 1), session.maxTurns)} of ${session.maxTurns}`}
                 </span>
               </div>
+
+              {isBinarySearch && onAskOpenQuestion && (
+                <div
+                  role="tablist"
+                  aria-label="Binary Search assistant mode"
+                  className={`mt-2.5 inline-flex items-center gap-1 rounded-lg p-1 ${
+                    isDark || themeId === 'editorial' ? 'bg-white/10' : 'bg-white/80 border border-orange-950/10'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={tutorMode === 'open-qa'}
+                    onClick={() => {
+                      setTutorMode('open-qa');
+                      setClarifyMode(false);
+                      setValidationError(null);
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                      tutorMode === 'open-qa'
+                        ? 'bg-violet-600 text-white'
+                        : isDark || themeId === 'editorial'
+                          ? 'text-slate-300 hover:text-white'
+                          : 'text-stone-700 hover:text-stone-950'
+                    }`}
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    <span>Ask Any Code / Question</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={tutorMode === 'socratic'}
+                    onClick={() => {
+                      setTutorMode('socratic');
+                      setClarifyMode(false);
+                      setValidationError(null);
+                    }}
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                      tutorMode === 'socratic'
+                        ? 'bg-violet-600 text-white'
+                        : isDark || themeId === 'editorial'
+                          ? 'text-slate-300 hover:text-white'
+                          : 'text-stone-700 hover:text-stone-950'
+                    }`}
+                  >
+                    <span>Socratic 3-Turn Check</span>
+                  </button>
+                </div>
+              )}
+
               <p
-                className={`mt-1.5 text-xs leading-relaxed ${
+                className={`mt-2 text-xs leading-relaxed ${
                   isDark
                     ? 'text-slate-300'
                     : themeId === 'editorial'
@@ -570,10 +710,9 @@ export function LearningWorkspace({
                       : 'text-stone-700'
                 }`}
               >
-                Trace binary search for target{' '}
-                <code className="font-mono font-bold">29</code> in{' '}
-                <code className="font-mono">[4, 9, 15, 22, 29, 36, 41, 50]</code>, explain why
-                sortedness is required, and describe termination.
+                {isBinarySearch && tutorMode === 'open-qa'
+                  ? 'Ask any coding problem, request code in any language, debug snippets, or ask anything at all for a direct complete answer.'
+                  : conceptCard.practiceProblem.prompt}
               </p>
             </div>
 
@@ -631,7 +770,47 @@ export function LearningWorkspace({
                         isLearner ? 'rounded-br-sm' : 'rounded-bl-sm'
                       } ${bubbleStyle}`}
                     >
+                      {msg.kind === 'direct_answer' && (
+                        <div className="mb-1.5 inline-flex items-center gap-1 rounded-md bg-violet-600/15 px-2 py-0.5 text-[10px] font-bold text-violet-700 dark:text-violet-300">
+                          <Code2 className="h-3 w-3" />
+                          <span>Direct Answer</span>
+                        </div>
+                      )}
                       <p className="whitespace-pre-line">{msg.content}</p>
+
+                      {msg.codeAnswer && msg.codeAnswer.code && (
+                        <div className="mt-3 overflow-hidden rounded-xl border border-stone-800 bg-[#0D0C17] text-slate-100">
+                          <div className="flex items-center justify-between border-b border-white/10 px-3 py-1.5 text-[11px] text-slate-400">
+                            <span className="font-mono uppercase">{msg.codeAnswer.language || 'code'}</span>
+                            <button
+                              type="button"
+                              onClick={() => void handleCopyCode(msg.id, msg.codeAnswer!.code)}
+                              className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] text-slate-300 hover:bg-white/10 hover:text-white"
+                            >
+                              {copiedMsgId === msg.id ? (
+                                <>
+                                  <Check className="h-3 w-3 text-emerald-400" />
+                                  <span>Copied</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="h-3 w-3" />
+                                  <span>Copy Code</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                          <pre className="overflow-x-auto p-3 font-mono text-[11px] leading-relaxed text-slate-100">
+                            <code>{msg.codeAnswer.code}</code>
+                          </pre>
+                        </div>
+                      )}
+
+                      {msg.codeAnswer?.complexity && (
+                        <p className="mt-2 font-mono text-[11px] opacity-80">
+                          {msg.codeAnswer.complexity}
+                        </p>
+                      )}
 
                       {msg.evaluation && msg.evaluation.misconceptions.length > 0 && (
                         <div
@@ -726,35 +905,7 @@ export function LearningWorkspace({
 
             {/* Composer & Controls */}
             <div className={`border-t p-5 ${isDark ? 'border-white/10' : 'border-stone-200'}`}>
-              {isTerminal ? (
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                  <p className={`text-xs ${isDark ? 'text-slate-300' : 'text-stone-600'}`}>
-                    {session.status === 'COMPLETED'
-                      ? 'Reasoning completed. Open your Understanding Summary for a checkpoint review.'
-                      : session.status === 'SOLUTION_REVEALED'
-                        ? 'Solution revealed—further attempts in this run are disabled.'
-                        : 'All 3 turns completed. Review your Understanding Summary or restart.'}
-                  </p>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => void onRestart()}
-                      className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold whitespace-nowrap ${secondaryBtn}`}
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" />
-                      <span>Restart</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void onViewSummary()}
-                      className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold whitespace-nowrap ${primaryBtn}`}
-                    >
-                      <span>View Summary</span>
-                      <ArrowRight className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-              ) : clarifyMode ? (
+              {clarifyMode ? (
                 <form onSubmit={(e) => void handleClarificationSubmit(e)} className="space-y-3">
                   <div className="flex items-center justify-between">
                     <label
@@ -799,6 +950,145 @@ export function LearningWorkspace({
                     </button>
                   </div>
                 </form>
+              ) : isBinarySearch && tutorMode === 'open-qa' && onAskOpenQuestion ? (
+                <div className="space-y-3">
+                  {isTerminal && (
+                    <div className="flex flex-col gap-2 rounded-xl border border-stone-200/80 bg-stone-50 px-3.5 py-2.5 dark:border-white/10 dark:bg-white/[0.04] sm:flex-row sm:items-center sm:justify-between">
+                      <p className={`text-xs ${isDark ? 'text-slate-300' : 'text-stone-600'}`}>
+                        {session.status === 'COMPLETED'
+                          ? 'Reasoning completed. Open your Understanding Summary or keep asking coding questions below.'
+                          : session.status === 'SOLUTION_REVEALED'
+                            ? 'Solution revealed—further attempts in this run are disabled. You can still ask any coding question below.'
+                            : 'All 3 turns completed. Review your Summary or ask any coding question below.'}
+                      </p>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => void onViewSummary()}
+                          className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-[11px] font-semibold whitespace-nowrap ${primaryBtn}`}
+                        >
+                          <span>View Summary</span>
+                          <ArrowRight className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <form onSubmit={(e) => void handleOpenAskSubmit(e)} className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="open-ask-input"
+                        className={`text-xs font-semibold ${isDark ? 'text-slate-200' : 'text-stone-800'}`}
+                      >
+                        Ask any coding problem, code solution, or question
+                      </label>
+                      <span className={`font-mono text-[11px] tabular-nums ${isDark ? 'text-slate-400' : 'text-stone-500'}`}>
+                        {openQuestionInput.length} / 4000
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      {BINARY_SEARCH_QUICK_PROMPTS.map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setOpenQuestionInput(preset)}
+                          className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                            isDark
+                              ? 'border-white/10 bg-white/[0.04] text-slate-300 hover:bg-white/10'
+                              : 'border-stone-200 bg-stone-50 text-stone-700 hover:bg-stone-100'
+                          }`}
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                    </div>
+
+                    <textarea
+                      id="open-ask-input"
+                      rows={3}
+                      value={openQuestionInput}
+                      onChange={(e) => setOpenQuestionInput(e.target.value)}
+                      placeholder="Ask for any code answer (Python, C++, Java, JS/TS), paste a coding problem, or ask any question..."
+                      className={`w-full rounded-xl border px-3.5 py-2.5 text-sm focus:outline-none ${
+                        isDark
+                          ? 'border-white/15 bg-[#0D0C17] text-white placeholder:text-slate-500 focus:border-violet-500'
+                          : 'border-stone-300 bg-white text-stone-950 placeholder:text-stone-400 focus:border-stone-900'
+                      }`}
+                    />
+
+                    <div className="flex flex-wrap items-center justify-between gap-2.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {!isTerminal && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={
+                                isSubmitting ||
+                                session.clarificationsUsed >= session.maxClarifications
+                              }
+                              onClick={() => {
+                                setClarifyMode(true);
+                                setValidationError(null);
+                              }}
+                              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold disabled:opacity-40 whitespace-nowrap ${secondaryBtn}`}
+                            >
+                              <HelpCircle className="h-3.5 w-3.5" />
+                              <span>Clarify Concept</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={isSubmitting}
+                              onClick={() => void onShowSolution()}
+                              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold disabled:opacity-40 whitespace-nowrap ${secondaryBtn}`}
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                              <span>Show Solution (Ends Run)</span>
+                            </button>
+                          </>
+                        )}
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={isSubmitting}
+                        className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors disabled:opacity-50 whitespace-nowrap ${primaryBtn}`}
+                      >
+                        <Send className="h-3.5 w-3.5" />
+                        <span>{isSubmitting ? 'Solving...' : 'Get Direct Answer'}</span>
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              ) : isTerminal ? (
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <p className={`text-xs ${isDark ? 'text-slate-300' : 'text-stone-600'}`}>
+                    {session.status === 'COMPLETED'
+                      ? 'Reasoning completed. Open your Understanding Summary for a checkpoint review.'
+                      : session.status === 'SOLUTION_REVEALED'
+                        ? 'Solution revealed—further attempts in this run are disabled.'
+                        : 'All 3 turns completed. Review your Understanding Summary or restart.'}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void onRestart()}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold whitespace-nowrap ${secondaryBtn}`}
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      <span>Restart</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void onViewSummary()}
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold whitespace-nowrap ${primaryBtn}`}
+                    >
+                      <span>View Summary</span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
               ) : (
                 <form onSubmit={(e) => void handleAttemptSubmit(e)} className="space-y-3">
                   <div className="flex items-center justify-between gap-2">
@@ -820,7 +1110,7 @@ export function LearningWorkspace({
                     rows={3}
                     value={responseInput}
                     onChange={(e) => setResponseInput(e.target.value)}
-                    placeholder="Explain why sorted order is needed, how mid updates for 29, and how the loop terminates..."
+                    placeholder={`Explain your reasoning for ${conceptCard.title.split(':')[0]} in your own words...`}
                     className={`w-full rounded-xl border px-3.5 py-2.5 text-sm focus:outline-none ${
                       isDark
                         ? 'border-white/15 bg-[#0D0C17] text-white placeholder:text-slate-500 focus:border-violet-500'

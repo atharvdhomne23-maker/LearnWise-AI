@@ -225,12 +225,19 @@ export function CheckpointVerticalBars({
   checkpoints,
   identifiedConcepts,
 }: CheckpointVerticalBarsProps) {
-  const { themeId, isDark } = useUiTheme();
+  const { isDark } = useUiTheme();
 
-  const shortLabels = ['Sorted', 'Middle', 'Halving', 'Stop', 'O(log n)'];
+  const formatShortLabel = (label: string) => {
+    const clean = label.split(/[:(]/)[0]?.trim() ?? label;
+    const words = clean.split(/\s+/);
+    return words[0]?.slice(0, 10) || clean.slice(0, 10);
+  };
 
   return (
-    <div className="grid grid-cols-5 gap-2.5 pt-2">
+    <div
+      className="grid gap-2.5 pt-2"
+      style={{ gridTemplateColumns: `repeat(${Math.min(Math.max(checkpoints.length, 1), 5)}, minmax(0, 1fr))` }}
+    >
       {checkpoints.slice(0, 5).map((cp, index) => {
         const mastered = identifiedConcepts.some(
           (c) => c.toLowerCase() === cp.label.toLowerCase(),
@@ -250,9 +257,7 @@ export function CheckpointVerticalBars({
                   mastered
                     ? isDark
                       ? 'h-full bg-violet-500 text-white'
-                      : themeId === 'editorial'
-                        ? 'h-full bg-[#F97316] text-white'
-                        : 'h-full bg-[#F97316] text-white'
+                      : 'h-full bg-[#F97316] text-white'
                     : isDark
                       ? 'h-7 bg-white/10 text-slate-400'
                       : 'h-7 bg-stone-200/80 text-stone-600'
@@ -268,7 +273,7 @@ export function CheckpointVerticalBars({
                 isDark ? 'text-slate-300' : 'text-stone-700'
               }`}
             >
-              {shortLabels[index] ?? cp.label}
+              {formatShortLabel(cp.label)}
             </span>
           </div>
         );

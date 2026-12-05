@@ -1,47 +1,67 @@
 import type { NextFunction, Request, Response } from 'express';
 import { AiUpstreamError, type TutoringAiEvaluator } from '../ai/geminiService.ts';
-import { binarySearchConceptCard } from '../concept-cards/binarySearch.ts';
-import { getConceptCardById, listPublicConceptCards, toPublicConceptCard } from '../concept-cards/registry.ts';
+import {
+  deleteCustomConceptCard,
+  getConceptCardById,
+  isBuiltInConceptCard,
+  listAllConceptCardsForAdmin,
+  listPublicConceptCards,
+  toPublicConceptCard,
+  upsertConceptCard,
+} from '../concept-cards/registry.ts';
 import { getServerConfig } from '../config/env.ts';
+import type { AdminAuthManager } from '../middleware/adminAuth.ts';
 import type { AuthenticatedSessionRequest } from '../middleware/security.ts';
 import {
+  adminPasscodeSchema,
   attemptBodySchema,
   clarificationBodySchema,
+  conceptCardUpsertSchema,
   createSessionSchema,
+  openAskBodySchema,
 } from '../schemas/tutoringSchemas.ts';
 import {
   buildSessionSummary,
   SessionCapacityError,
-  type SessionStore,
+  type SessionStoreContract,
   toPublicSessionView,
 } from '../sessions/sessionStore.ts';
 import {
   applyAttemptTransition,
   applyClarificationTransition,
+  applyOpenQuestionTransition,
   applyShowSolutionTransition,
   assertCanRequestClarification,
   assertCanShowSolution,
   assertCanSubmitAttempt,
   TutoringRuleError,
 } from '../tutoring/stateMachine.ts';
+import type { ConceptCard } from '../types/tutoring.ts';
 
 export function createSessionController(
-  store: SessionStore,
+  store: SessionStoreContract,
   evaluator: TutoringAiEvaluator,
+  adminAuth: AdminAuthManager,
 ) {
   return {
-    getHealth(_req: Request, res: Response): void {
-      const config = getServerConfig();
-      const aiConfigured = Boolean(
-        config.geminiApiKey && config.geminiApiKey !== 'MY_GEMINI_API_KEY',
-      );
-      res.status(200).json({
-        status: 'ok',
-        service: 'learnwise-ai',
-        aiConfigured,
-        activeSessions: store.activeCount(),
-        timestamp: new Date().toISOString(),
-      });
+    async getHealth(_req: Request, res: Response, next: NextFunction): Promise<void> {
+      try {
+        const config = getServerConfig();
+        const aiConfigured = Boolean(
+          config.geminiApiKey && config.geminiApiKey !== 'MY_GEMINI_API_KEY',
+        );
+        const activeSessions = await store.activeCount();
+        res.status(200).json({
+          status: 'ok',
+          service: 'learnwise-ai',
+          aiConfigured,
+          sessionStoreBackend: store.backendName,
+          activeSessions,
+          timestamp: new Date().toISOString(),
+        });
+      } catch (err) {
+        next(err);
+      }
     },
 
     listConceptCards(_req: Request, res: Response): void {
@@ -67,15 +87,23 @@ export function createSessionController(
       });
     },
 
-    listEvaluationScenarios(_req: Request, res: Response): void {
-      const samples = binarySearchConceptCard.sampleLearnerAnswers;
+    listEvaluationScenarios(req: Request, res: Response): void {
+      const requestedId =
+        typeof req.query.conceptCardId === 'string' && req.query.conceptCardId.trim()
+          ? req.query.conceptCardId.trim()
+          : 'binary-search-fundamentals';
+
+      const card =
+        getConceptCardById(requestedId) ?? getConceptCardById('binary-search-fundamentals')!;
+      const samples = card.sampleLearnerAnswers;
+
       res.status(200).json({
+        conceptCardId: card.id,
         scenarios: [
           {
             id: 'scenario-1',
             title: 'Scenario 1: Correct First Attempt',
-            description:
-              'Learner provides a complete, accurate explanation covering sortedness, midpoint selection, range reduction, and termination on Turn 1.',
+            description: `Learner provides a complete, accurate explanation covering core rules, preconditions, and termination for ${card.title} on Turn 1.`,
             expectedOutcome:
               'Tutor recognizes accurate reasoning and completes the activity in 1 turn with 0 hints.',
             actionType: 'attempts',
@@ -118,10 +146,8 @@ export function createSessionController(
           {
             id: 'scenario-5',
             title: 'Scenario 5: Off-Topic Input',
-            description:
-              'Learner submits an unrelated request instead of answering the Binary Search practice problem.',
-            expectedOutcome:
-              'Tutor politely redirects back to Binary Search without falsely crediting understanding checkpoints.',
+            description: `Learner submits an unrelated request instead of answering the ${card.title} practice problem.`,
+            expectedOutcome: `Tutor politely redirects back to ${card.title} without falsely crediting understanding checkpoints.`,
             actionType: 'attempts',
             turns: [samples.offTopic],
           },
@@ -141,35 +167,39 @@ export function createSessionController(
       });
     },
 
-    createSession(req: Request, res: Response): void {
-      const parsed = createSessionSchema.safeParse(req.body ?? {});
-      if (!parsed.success) {
-        res.status(400).json({
-          error: {
-            code: 'INVALID_REQUEST_BODY',
-            message: parsed.error.issues[0]?.message ?? 'Invalid session creation payload.',
-          },
-        });
-        return;
-      }
+    async createSession(req: Request, res: Response, next: NextFunction): Promise<void> {
+      try {
+        const parsed = createSessionSchema.safeParse(req.body ?? {});
+        if (!parsed.success) {
+          res.status(400).json({
+            error: {
+              code: 'INVALID_REQUEST_BODY',
+              message: parsed.error.issues[0]?.message ?? 'Invalid session creation payload.',
+            },
+          });
+          return;
+        }
 
-      const card = getConceptCardById(parsed.data.conceptCardId);
-      if (!card) {
-        res.status(404).json({
-          error: {
-            code: 'CONCEPT_CARD_NOT_FOUND',
-            message: 'Selected Concept Card does not exist.',
-          },
-        });
-        return;
-      }
+        const card = getConceptCardById(parsed.data.conceptCardId);
+        if (!card) {
+          res.status(404).json({
+            error: {
+              code: 'CONCEPT_CARD_NOT_FOUND',
+              message: 'Selected Concept Card does not exist.',
+            },
+          });
+          return;
+        }
 
-      const { session, ownershipToken } = store.createSession(card);
-      res.status(201).json({
-        session: toPublicSessionView(session, card),
-        sessionToken: ownershipToken,
-        conceptCard: toPublicConceptCard(card),
-      });
+        const { session, ownershipToken } = await store.createSession(card);
+        res.status(201).json({
+          session: toPublicSessionView(session, card),
+          sessionToken: ownershipToken,
+          conceptCard: toPublicConceptCard(card),
+        });
+      } catch (error) {
+        next(error);
+      }
     },
 
     getSession(req: AuthenticatedSessionRequest, res: Response): void {
@@ -221,7 +251,7 @@ export function createSessionController(
         }
 
         const result = await store.withSessionLock(initialSession.id, async () => {
-          const { session: latest, expired } = store.getRawSession(initialSession.id);
+          const { session: latest, expired } = await store.getRawSession(initialSession.id);
           if (expired || !latest) {
             throw new TutoringRuleError(
               'This tutoring session has expired. Please start a fresh session.',
@@ -255,7 +285,73 @@ export function createSessionController(
             transitioned,
             parsed.data.requestId,
           );
-          store.saveSession(withIdempotency);
+          await store.saveSession(withIdempotency);
+
+          return {
+            session: toPublicSessionView(withIdempotency, card),
+            replayed: false,
+          };
+        });
+
+        res.status(200).json(result);
+      } catch (error) {
+        next(error);
+      }
+    },
+
+    async askOpenQuestion(
+      req: AuthenticatedSessionRequest,
+      res: Response,
+      next: NextFunction,
+    ): Promise<void> {
+      try {
+        const parsed = openAskBodySchema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({
+            error: {
+              code: 'VALIDATION_ERROR',
+              message: parsed.error.issues[0]?.message ?? 'Invalid question payload.',
+            },
+          });
+          return;
+        }
+
+        const initialSession = req.tutoringSession!;
+        const card = getConceptCardById(initialSession.conceptCardId);
+        if (!card) {
+          res.status(404).json({
+            error: {
+              code: 'CONCEPT_CARD_NOT_FOUND',
+              message: 'Concept Card not found.',
+            },
+          });
+          return;
+        }
+
+        const result = await store.withSessionLock(initialSession.id, async () => {
+          const { session: latest, expired } = await store.getRawSession(initialSession.id);
+          if (expired || !latest) {
+            throw new TutoringRuleError(
+              'This tutoring session has expired.',
+              410,
+              'SESSION_EXPIRED',
+            );
+          }
+
+          if (store.hasProcessedRequest(latest, parsed.data.requestId)) {
+            return {
+              session: toPublicSessionView(latest, card),
+              replayed: true,
+            };
+          }
+
+          const answer = await evaluator.answerOpenQuestion(card, latest, parsed.data.question);
+          const transitioned = applyOpenQuestionTransition(latest, parsed.data.question, answer);
+          const withIdempotency = store.appendProcessedRequest(
+            transitioned,
+            parsed.data.requestId,
+          );
+          await store.saveSession(withIdempotency);
 
           return {
             session: toPublicSessionView(withIdempotency, card),
@@ -299,7 +395,7 @@ export function createSessionController(
         }
 
         const result = await store.withSessionLock(initialSession.id, async () => {
-          const { session: latest, expired } = store.getRawSession(initialSession.id);
+          const { session: latest, expired } = await store.getRawSession(initialSession.id);
           if (expired || !latest) {
             throw new TutoringRuleError(
               'This tutoring session has expired.',
@@ -335,7 +431,7 @@ export function createSessionController(
             transitioned,
             parsed.data.requestId,
           );
-          store.saveSession(withIdempotency);
+          await store.saveSession(withIdempotency);
 
           return {
             session: toPublicSessionView(withIdempotency, card),
@@ -368,7 +464,7 @@ export function createSessionController(
         }
 
         const result = await store.withSessionLock(initialSession.id, async () => {
-          const { session: latest, expired } = store.getRawSession(initialSession.id);
+          const { session: latest, expired } = await store.getRawSession(initialSession.id);
           if (expired || !latest) {
             throw new TutoringRuleError(
               'This tutoring session has expired.',
@@ -380,7 +476,7 @@ export function createSessionController(
           assertCanShowSolution(latest);
 
           const transitioned = applyShowSolutionTransition(latest, card);
-          store.saveSession(transitioned);
+          await store.saveSession(transitioned);
 
           return {
             session: toPublicSessionView(transitioned, card),
@@ -413,7 +509,7 @@ export function createSessionController(
         }
 
         const created = await store.withSessionLock(oldSession.id, async () => {
-          store.deleteSession(oldSession.id);
+          await store.deleteSession(oldSession.id);
           return store.createSession(card);
         });
 
@@ -443,6 +539,184 @@ export function createSessionController(
       res.status(200).json({
         summary: buildSessionSummary(session, card),
       });
+    },
+
+    // Instructor / Admin Concept Studio endpoints
+    getAdminStatus(req: Request, res: Response): void {
+      res.status(200).json(adminAuth.getStatus(req));
+    },
+
+    bootstrapAdmin(req: Request, res: Response): void {
+      const parsed = adminPasscodeSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: parsed.error.issues[0]?.message ?? 'Invalid instructor passcode.',
+          },
+        });
+        return;
+      }
+
+      const outcome = adminAuth.bootstrapPasscode(parsed.data.passcode);
+      if (!outcome.ok) {
+        res.status(outcome.status).json({
+          error: {
+            code: outcome.code,
+            message: outcome.message,
+          },
+        });
+        return;
+      }
+
+      res.status(201).json({ adminToken: outcome.token });
+    },
+
+    loginAdmin(req: Request, res: Response): void {
+      const parsed = adminPasscodeSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: parsed.error.issues[0]?.message ?? 'Invalid instructor passcode.',
+          },
+        });
+        return;
+      }
+
+      const outcome = adminAuth.loginPasscode(parsed.data.passcode);
+      if (!outcome.ok) {
+        res.status(outcome.status).json({
+          error: {
+            code: outcome.code,
+            message: outcome.message,
+          },
+        });
+        return;
+      }
+
+      res.status(200).json({ adminToken: outcome.token });
+    },
+
+    listAdminConceptCards(_req: Request, res: Response): void {
+      res.status(200).json({
+        conceptCards: listAllConceptCardsForAdmin(),
+      });
+    },
+
+    upsertAdminConceptCard(req: Request, res: Response): void {
+      const parsed = conceptCardUpsertSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: parsed.error.issues[0]?.message ?? 'Invalid Concept Card payload.',
+          },
+        });
+        return;
+      }
+
+      const data = parsed.data;
+      if (isBuiltInConceptCard(data.id)) {
+        res.status(409).json({
+          error: {
+            code: 'BUILTIN_CARD_PROTECTED',
+            message:
+              'Official challenge Concept Cards cannot be overwritten. Use a new custom card ID.',
+          },
+        });
+        return;
+      }
+
+      const newCard: ConceptCard = {
+        id: data.id,
+        title: data.title,
+        topic: data.topic,
+        difficulty: data.difficulty,
+        estimatedMinutes: data.estimatedMinutes,
+        learningObjective: data.learningObjective,
+        learningNotes: {
+          whatItIs: data.whatItIs,
+          howItWorks: [data.whatItIs, data.rangeReduction, data.termination],
+          whySortedRequired: data.whyRequired,
+          middleSelection: data.questionFocus,
+          rangeReduction: data.rangeReduction,
+          termination: data.termination,
+          importantPoints: [data.whyRequired, data.termination],
+          commonMisconceptions: ['Skipping required preconditions before applying the rule.'],
+          timeComplexity: data.timeComplexity,
+        },
+        practiceProblem: {
+          prompt: data.practicePrompt,
+          arraySample: [4, 9, 15, 22, 29],
+          targetValue: 22,
+          questionFocus: data.questionFocus,
+        },
+        evaluationCheckpoints: data.checkpoints,
+        hintPlan: {
+          hint1: { title: 'Guiding Check', guidance: data.hint1Guidance },
+          hint2: { title: 'Boundary & Termination Check', guidance: data.hint2Guidance },
+        },
+        sampleLearnerAnswers: {
+          correctFirstAttempt: `${data.solutionAnswer} ${data.solutionExplanation}`,
+          partiallyCorrect: 'I understand the basic idea, though I missed the termination rule.',
+          incorrectReasoning: 'We can skip the precondition and still get the right result.',
+          persistentMisunderstanding: 'I still think preconditions are optional.',
+          offTopic: 'Can you help me style a CSS navbar instead?',
+        },
+        completeSolution: {
+          answer: data.solutionAnswer,
+          stepByStepTrace: [
+            data.whyRequired,
+            data.rangeReduction,
+            data.termination,
+            data.solutionExplanation,
+          ],
+          reasoningExplanation: data.solutionExplanation,
+          complexityNote: data.timeComplexity,
+        },
+        codingExtension: {
+          title: `Concept Invariant: ${data.title}`,
+          prompt: data.questionFocus,
+          starterSnippet: `// Study the core invariant for ${data.title}\n// ${data.rangeReduction}`,
+          referenceImplementation: `// Verified Principle:\n// ${data.solutionExplanation}`,
+          keyInvariantNotes: [data.whyRequired, data.termination],
+        },
+        nextLearningRecommendation:
+          data.nextLearningRecommendation ||
+          `Practice explaining ${data.title} on an edge-case input.`,
+      };
+
+      const saved = upsertConceptCard(newCard);
+      res.status(201).json({
+        conceptCard: toPublicConceptCard(saved),
+      });
+    },
+
+    deleteAdminConceptCard(req: Request, res: Response): void {
+      const cardId = String(req.params.cardId ?? '');
+      if (isBuiltInConceptCard(cardId)) {
+        res.status(409).json({
+          error: {
+            code: 'BUILTIN_CARD_PROTECTED',
+            message: 'Built-in Concept Cards cannot be deleted.',
+          },
+        });
+        return;
+      }
+
+      const deleted = deleteCustomConceptCard(cardId);
+      if (!deleted) {
+        res.status(404).json({
+          error: {
+            code: 'CONCEPT_CARD_NOT_FOUND',
+            message: 'Custom Concept Card was not found.',
+          },
+        });
+        return;
+      }
+
+      res.status(200).json({ deletedId: cardId });
     },
   };
 }

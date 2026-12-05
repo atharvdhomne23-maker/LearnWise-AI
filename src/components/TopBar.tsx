@@ -1,6 +1,7 @@
 import {
+  BarChart3,
   BookOpen,
-  ClipboardCheck,
+  Cpu,
   FlaskConical,
   Home,
   Menu,
@@ -10,27 +11,30 @@ import {
 import { useState } from 'react';
 import { useUiTheme } from '../context/UiThemeContext';
 
-export type AppPage = 'overview' | 'workspace' | 'summary' | 'evaluation';
+export type AppPage = 'overview' | 'study-hub' | 'learning-os' | 'analytics' | 'tech';
 
 interface TopBarProps {
   currentPage: AppPage;
   onNavigate: (page: AppPage) => void;
   onStartLearning: () => void;
+  isCreatingSession?: boolean;
 }
 
 export function TopBar({
   currentPage,
   onNavigate,
   onStartLearning,
+  isCreatingSession = false,
 }: TopBarProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const { themeId, isDark } = useUiTheme();
 
   const navItems: Array<{ id: AppPage; label: string }> = [
     { id: 'overview', label: 'Overview' },
-    { id: 'workspace', label: 'Workspace' },
-    { id: 'summary', label: 'Summary' },
-    { id: 'evaluation', label: 'Evaluation Lab' },
+    { id: 'study-hub', label: 'Study Hub' },
+    { id: 'learning-os', label: 'Learning OS' },
+    { id: 'analytics', label: 'Analytics' },
+    { id: 'tech', label: 'Tech' },
   ];
 
   const handleNavClick = (page: AppPage) => {
@@ -41,7 +45,7 @@ export function TopBar({
   const headerSurface = isDark
     ? 'border-white/10 bg-[#0D0C17]/95'
     : themeId === 'editorial'
-      ? 'border-stone-900/10 bg-[#F6F1E7]/95'
+      ? 'border-indigo-950/10 bg-[#FAF9FD]/95'
       : 'border-orange-950/10 bg-[#FFF6F1]/95';
 
   const brandText = isDark ? 'text-white' : 'text-stone-950';
@@ -49,7 +53,7 @@ export function TopBar({
   const activeNavClass = isDark
     ? 'border-violet-400 text-white'
     : themeId === 'editorial'
-      ? 'border-[#111113] text-stone-950'
+      ? 'border-violet-600 text-stone-950'
       : 'border-[#F97316] text-stone-950';
 
   const inactiveNavClass = isDark
@@ -59,7 +63,7 @@ export function TopBar({
   const ctaButtonClass = isDark
     ? 'bg-violet-600 text-white hover:bg-violet-500 focus-visible:outline-violet-400'
     : themeId === 'editorial'
-      ? 'bg-[#111113] text-white hover:bg-stone-800 focus-visible:outline-stone-900'
+      ? 'bg-violet-600 text-white hover:bg-violet-700 focus-visible:outline-violet-600'
       : 'bg-[#F97316] text-white hover:bg-orange-600 focus-visible:outline-orange-600';
 
   return (
@@ -97,13 +101,14 @@ export function TopBar({
         <div className="flex items-center gap-3 shrink-0">
           <button
             type="button"
+            disabled={isCreatingSession}
             onClick={() => {
               setMobileMenuOpen(false);
               onStartLearning();
             }}
-            className={`rounded-lg px-4 py-2 text-sm font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 ${ctaButtonClass}`}
+            className={`rounded-lg px-4 py-2 text-sm font-semibold transition-colors disabled:opacity-60 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 ${ctaButtonClass}`}
           >
-            Start Learning
+            {isCreatingSession ? 'Starting...' : 'Start Learning'}
           </button>
 
           <button
@@ -145,7 +150,7 @@ export function TopBar({
                         ? 'bg-violet-600/20 text-white'
                         : 'text-slate-300 hover:bg-white/5'
                       : isActive
-                        ? 'bg-stone-900 text-white'
+                        ? 'bg-violet-600 text-white'
                         : 'text-stone-700 hover:bg-stone-100'
                   }`}
                 >
@@ -178,15 +183,16 @@ export function SidebarRail({
     Icon: typeof Home;
   }> = [
     { id: 'overview', label: 'Overview', Icon: Home },
-    { id: 'workspace', label: 'Learning Workspace', Icon: BookOpen },
-    { id: 'summary', label: 'Understanding Summary', Icon: ClipboardCheck },
-    { id: 'evaluation', label: 'Evaluation Lab', Icon: FlaskConical },
+    { id: 'study-hub', label: 'Study Hub', Icon: BookOpen },
+    { id: 'learning-os', label: 'Learning OS', Icon: Cpu },
+    { id: 'analytics', label: 'Analytics', Icon: BarChart3 },
+    { id: 'tech', label: 'Tech Lab', Icon: FlaskConical },
   ];
 
   const railClass = isDark
     ? 'border-white/10 bg-[#0D0C17]'
     : themeId === 'editorial'
-      ? 'border-stone-900/10 bg-[#F2ECE1]'
+      ? 'border-stone-900/10 bg-[#F4F2FA]'
       : 'border-orange-950/10 bg-[#FFF0E8]';
 
   return (
@@ -211,7 +217,7 @@ export function SidebarRail({
                     : 'text-slate-400 hover:bg-white/10 hover:text-white'
                   : isActive
                     ? themeId === 'editorial'
-                      ? 'bg-[#111113] text-white'
+                      ? 'bg-violet-600 text-white'
                       : 'bg-[#F97316] text-white'
                     : 'text-stone-600 hover:bg-stone-900/10 hover:text-stone-950'
               }`}

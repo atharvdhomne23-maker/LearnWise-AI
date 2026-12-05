@@ -56,6 +56,7 @@ export interface PublicConceptCard {
     starterSnippet: string;
     keyInvariantNotes: string[];
   };
+  isBuiltIn?: boolean;
 }
 
 export interface CompleteSolution {
@@ -68,10 +69,23 @@ export interface CompleteSolution {
 export interface ConversationEntry {
   id: string;
   role: 'learner' | 'tutor' | 'system';
-  kind: 'attempt' | 'clarification_request' | 'feedback' | 'clarification' | 'solution' | 'summary';
+  kind:
+    | 'attempt'
+    | 'clarification_request'
+    | 'feedback'
+    | 'clarification'
+    | 'solution'
+    | 'summary'
+    | 'open_question'
+    | 'direct_answer';
   content: string;
   turnNumber: number;
   timestamp: string;
+  codeAnswer?: {
+    language: string;
+    code: string;
+    complexity: string;
+  } | null;
   evaluation?: {
     classification: ResponseClassification;
     understandingLevel: UnderstandingLevel;
@@ -137,4 +151,24 @@ export interface EvaluationScenario {
   expectedOutcome: string;
   actionType: 'attempts' | 'show-solution';
   turns: string[];
+}
+
+export interface SessionHistoryEntry {
+  sessionId: string;
+  conceptCardId: string;
+  conceptTitle: string;
+  topic: string;
+  source: 'study-hub' | 'learning-os' | 'scenario-lab';
+  status: SessionStatus;
+  turnsUsed: number;
+  maxTurns: number;
+  hintsUsed: number;
+  maxHints: number;
+  clarificationsUsed: number;
+  understandingLevel: UnderstandingLevel;
+  checkpointsDemonstrated: string[];
+  totalCheckpoints: number;
+  solutionRevealed: boolean;
+  updatedAt: string;
+  summarySnapshot?: SessionSummary;
 }

@@ -77,11 +77,14 @@ interface BinarySearchVisualizerProps {
 export function BinarySearchVisualizer({ compact = false }: BinarySearchVisualizerProps) {
   const { themeId, isDark } = useUiTheme();
   const [isSorted, setIsSorted] = useState(true);
+  const [customArray, setCustomArray] = useState<number[] | null>(null);
+  const [arrayInput, setArrayInput] = useState('4, 9, 15, 22, 29, 36, 41, 50');
+  const [customTargetInput, setCustomTargetInput] = useState('29');
   const [target, setTarget] = useState<number>(29);
   const [stepIndex, setStepIndex] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
 
-  const activeArray = isSorted ? SORTED_ARRAY : UNSORTED_ARRAY;
+  const activeArray = customArray ?? (isSorted ? SORTED_ARRAY : UNSORTED_ARRAY);
   const frames = useMemo(
     () => buildBinarySearchTrace(activeArray, target, isSorted),
     [activeArray, target, isSorted],
@@ -109,16 +112,38 @@ export function BinarySearchVisualizer({ compact = false }: BinarySearchVisualiz
 
   const handleOrderToggle = (sortedValue: boolean) => {
     setIsPlaying(false);
+    setCustomArray(null);
     setIsSorted(sortedValue);
+    setArrayInput((sortedValue ? SORTED_ARRAY : UNSORTED_ARRAY).join(', '));
     setStepIndex(0);
     if (!sortedValue) {
       setTarget(29);
+      setCustomTargetInput('29');
     }
   };
 
   const handleTargetChange = (nextTarget: number) => {
     setIsPlaying(false);
     setTarget(nextTarget);
+    setCustomTargetInput(String(nextTarget));
+    setStepIndex(0);
+  };
+
+  const handleApplyCustom = () => {
+    const parsedNums = arrayInput
+      .split(/[\s,]+/)
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isFinite(n))
+      .slice(0, 12);
+    if (parsedNums.length === 0) return;
+    const isActuallySorted = parsedNums.every((v, idx) => idx === 0 || parsedNums[idx - 1] <= v);
+    const parsedTarget = Number(customTargetInput.trim());
+    setIsPlaying(false);
+    setCustomArray(parsedNums);
+    setIsSorted(isActuallySorted);
+    if (Number.isFinite(parsedTarget)) {
+      setTarget(parsedTarget);
+    }
     setStepIndex(0);
   };
 
@@ -270,6 +295,46 @@ export function BinarySearchVisualizer({ compact = false }: BinarySearchVisualiz
           </button>
         </div>
       </div>
+
+      {/* Custom array & target runner */}
+      {!compact && (
+        <div
+          className={`mt-3 flex flex-wrap items-center gap-2 rounded-xl border p-2.5 text-xs ${
+            isDark ? 'border-white/10 bg-[#0D0C17]' : 'border-stone-200 bg-stone-50'
+          }`}
+        >
+          <input
+            aria-label="Custom binary search array"
+            type="text"
+            value={arrayInput}
+            onChange={(e) => setArrayInput(e.target.value)}
+            placeholder="e.g. 2, 7, 11, 18, 25"
+            className={`min-w-[140px] flex-1 rounded-lg border px-2.5 py-1 font-mono text-xs ${
+              isDark
+                ? 'border-white/15 bg-[#141221] text-white'
+                : 'border-stone-300 bg-white text-stone-900'
+            }`}
+          />
+          <input
+            aria-label="Custom binary search target"
+            type="number"
+            value={customTargetInput}
+            onChange={(e) => setCustomTargetInput(e.target.value)}
+            className={`w-20 rounded-lg border px-2 py-1 font-mono text-xs tabular-nums ${
+              isDark
+                ? 'border-white/15 bg-[#141221] text-white'
+                : 'border-stone-300 bg-white text-stone-900'
+            }`}
+          />
+          <button
+            type="button"
+            onClick={handleApplyCustom}
+            className={`rounded-lg px-3 py-1 text-xs font-semibold whitespace-nowrap ${activeSegmentBg}`}
+          >
+            Trace Input
+          </button>
+        </div>
+      )}
 
       {/* Array cells */}
       <div className={`mt-4 grid grid-cols-4 sm:grid-cols-8 gap-2 ${compact ? '' : 'py-1'}`}>

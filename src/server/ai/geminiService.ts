@@ -3,10 +3,21 @@ import { getServerConfig } from '../config/env.ts';
 import {
   buildAttemptEvaluationPrompt,
   buildClarificationPrompt,
+  buildOpenQuestionPrompt,
+  OPEN_CODING_QA_SYSTEM_PROMPT,
   SOCRATIC_SYSTEM_PROMPT,
 } from '../prompts/socraticPrompt.ts';
-import { aiClarificationSchema, aiEvaluationSchema } from '../schemas/tutoringSchemas.ts';
-import type { AiEvaluationOutput, ConceptCard, TutoringSession } from '../types/tutoring.ts';
+import {
+  aiClarificationSchema,
+  aiEvaluationSchema,
+  aiOpenAnswerSchema,
+} from '../schemas/tutoringSchemas.ts';
+import type {
+  AiEvaluationOutput,
+  ConceptCard,
+  OpenQuestionOutput,
+  TutoringSession,
+} from '../types/tutoring.ts';
 
 export class AiUpstreamError extends Error {
   public readonly statusCode: number;
@@ -35,9 +46,17 @@ export interface TutoringAiEvaluator {
     conceptCard: ConceptCard,
     question: string,
   ): Promise<ClarificationOutput>;
+  answerOpenQuestion(
+    conceptCard: ConceptCard,
+    session: TutoringSession,
+    question: string,
+  ): Promise<OpenQuestionOutput>;
 }
 
 function getUpstreamErrorDetails(error: unknown): { status: number; message: string } {
+  if (error instanceof AiUpstreamError) {
+    return { status: error.statusCode, message: error.message };
+  }
   if (typeof error === 'object' && error !== null) {
     const errObj = error as { status?: unknown; code?: unknown; message?: unknown };
     const status =
@@ -52,21 +71,56 @@ function getUpstreamErrorDetails(error: unknown): { status: number; message: str
   return { status: 502, message: 'Unknown upstream AI error' };
 }
 
-function buildSafeFallbackEvaluation(session: TutoringSession): AiEvaluationOutput {
+function isTransientUpstreamError(error: unknown): boolean {
+  if (error instanceof AiUpstreamError) {
+    return error.code === 'AI_TIMEOUT' || error.statusCode >= 500 || error.statusCode === 429;
+  }
+  const { status } = getUpstreamErrorDetails(error);
+  return status >= 500 || status === 408 || status === 429;
+}
+
+function stripJsonCodeFences(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('```')) {
+    return trimmed.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  }
+  return trimmed;
+}
+
+function buildSafeFallbackEvaluation(
+  conceptCard: ConceptCard,
+  session: TutoringSession,
+): AiEvaluationOutput {
   const isFinal = session.turnCount + 1 >= session.maxTurns;
   return {
     classification: 'partially_correct',
     understanding_level: session.identifiedConcepts.length > 0 ? 'developing' : 'beginner',
     identified_concepts: [],
     misconceptions: [],
-    feedback:
-      'I could not process a full diagnostic evaluation on that step cleanly, so let us focus closely on the core mechanism of binary search: checking the middle element of a sorted interval and discarding half of the candidates.',
-    socratic_question: isFinal
-      ? ''
-      : 'After checking index 3 (value 22) against target 29, which new low and high indices remain?',
+    feedback: `Let us focus closely on the core mechanism of ${conceptCard.title.split(':')[0]}: ${conceptCard.learningNotes.whySortedRequired}`,
+    socratic_question: isFinal ? '' : conceptCard.practiceProblem.questionFocus,
     hint_suggestion: null,
     learning_progress: 'Session preserved safely after a formatting fallback.',
     recommended_action: isFinal ? 'complete' : 'respond',
+  };
+}
+
+function buildSafeClarificationFallback(conceptCard: ConceptCard): ClarificationOutput {
+  return {
+    answer: `${conceptCard.learningNotes.whatItIs} ${conceptCard.learningNotes.rangeReduction}`,
+    follow_up_prompt: `How would you apply that rule to ${conceptCard.title.split(':')[0]} in the practice problem?`,
+  };
+}
+
+function buildSafeOpenQuestionFallback(
+  conceptCard: ConceptCard,
+  question: string,
+): OpenQuestionOutput {
+  return {
+    answer: `Here is a direct reference solution related to ${conceptCard.title.split(':')[0]} for your question ("${question.slice(0, 120)}").`,
+    code: conceptCard.codingExtension.referenceImplementation,
+    language: 'typescript',
+    complexity: conceptCard.learningNotes.timeComplexity,
   };
 }
 
@@ -77,13 +131,26 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T
       promise,
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
-          reject(new AiUpstreamError('AI evaluation timed out. Please try submitting again.', 504, 'AI_TIMEOUT'));
+          reject(
+            new AiUpstreamError(
+              'AI evaluation timed out. Please try submitting again.',
+              504,
+              'AI_TIMEOUT',
+            ),
+          );
         }, timeoutMs);
       }),
     ]);
   } finally {
     if (timer) clearTimeout(timer);
   }
+}
+
+function getThinkingLevelForModel(model: string): ThinkingLevel {
+  if (model.includes('flash-lite')) {
+    return ThinkingLevel.MINIMAL;
+  }
+  return ThinkingLevel.LOW;
 }
 
 export function createGeminiTutoringEvaluator(): TutoringAiEvaluator {
@@ -107,6 +174,63 @@ export function createGeminiTutoringEvaluator(): TutoringAiEvaluator {
     });
   }
 
+  async function runWithTransientRetry<T>(
+    operation: (model: string, timeoutMs: number) => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await operation(config.geminiModel, config.aiTimeoutMs);
+    } catch (primaryErr) {
+      if (!isTransientUpstreamError(primaryErr)) {
+        throw primaryErr;
+      }
+
+      const { status, message } = getUpstreamErrorDetails(primaryErr);
+      const retryModel =
+        config.aiFallbackModel && config.aiFallbackModel !== config.geminiModel
+          ? config.aiFallbackModel
+          : config.geminiModel;
+
+      console.warn(
+        `[GeminiService] Primary model ${config.geminiModel} failed (${status}: ${message}). Retrying once with ${retryModel}...`,
+      );
+      await new Promise((r) => setTimeout(r, 350));
+      return await operation(retryModel, 10_000);
+    }
+  }
+
+  function mapAndThrowUpstreamError(error: unknown, contextLabel: string): never {
+    if (error instanceof AiUpstreamError) throw error;
+    const { status, message } = getUpstreamErrorDetails(error);
+    console.error(`[GeminiService] ${contextLabel} error:`, status, message);
+
+    if (status === 400 || status === 403) {
+      throw new AiUpstreamError(
+        'Gemini API rejected the request credentials or configuration. Please verify GEMINI_API_KEY in Settings > Secrets.',
+        502,
+        'AI_AUTH_ERROR',
+      );
+    }
+    if (status === 429) {
+      throw new AiUpstreamError(
+        'Gemini API rate limit or quota reached. Please wait a moment and try again.',
+        429,
+        'AI_RATE_LIMIT',
+      );
+    }
+    if (status === 404) {
+      throw new AiUpstreamError(
+        `Configured Gemini model "${config.geminiModel}" was not found or is unsupported.`,
+        502,
+        'AI_MODEL_NOT_FOUND',
+      );
+    }
+    throw new AiUpstreamError(
+      'Unable to reach the AI evaluation service right now. Please try again shortly.',
+      502,
+      'AI_UPSTREAM_ERROR',
+    );
+  }
+
   return {
     async evaluateAttempt(
       conceptCard: ConceptCard,
@@ -118,121 +242,97 @@ export function createGeminiTutoringEvaluator(): TutoringAiEvaluator {
 
       let rawText: string | undefined;
       try {
-        const response = await withTimeout(
-          ai.models.generateContent({
-            model: config.geminiModel,
-            contents: prompt,
-            config: {
-              systemInstruction: SOCRATIC_SYSTEM_PROMPT,
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-              responseMimeType: 'application/json',
-              responseSchema: {
-                type: Type.OBJECT,
-                properties: {
-                  classification: {
-                    type: Type.STRING,
-                    description:
-                      'One of: correct, partially_correct, incorrect, unclear, off_topic',
+        const response = await runWithTransientRetry((model, timeoutMs) =>
+          withTimeout(
+            ai.models.generateContent({
+              model,
+              contents: prompt,
+              config: {
+                systemInstruction: SOCRATIC_SYSTEM_PROMPT,
+                thinkingConfig: { thinkingLevel: getThinkingLevelForModel(model) },
+                responseMimeType: 'application/json',
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    classification: {
+                      type: Type.STRING,
+                      description:
+                        'One of: correct, partially_correct, incorrect, unclear, off_topic',
+                    },
+                    understanding_level: {
+                      type: Type.STRING,
+                      description: 'One of: beginner, developing, strong',
+                    },
+                    identified_concepts: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                      description: 'Checkpoint concepts clearly evidenced in learner response.',
+                    },
+                    misconceptions: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                      description: 'Specific misconceptions spotted in learner reasoning.',
+                    },
+                    feedback: {
+                      type: Type.STRING,
+                      description:
+                        'Constructive, concise Socratic feedback grounded in the Concept Card without giving away the full solution.',
+                    },
+                    socratic_question: {
+                      type: Type.STRING,
+                      description:
+                        'One focused Socratic question guiding the next reasoning step, or empty string when complete/final.',
+                    },
+                    hint_suggestion: {
+                      type: Type.STRING,
+                      description:
+                        'Progressive hint grounded in the Concept Card hint plan, or empty string if not needed or disallowed.',
+                    },
+                    learning_progress: {
+                      type: Type.STRING,
+                      description: 'Short plain-language summary of current understanding progress.',
+                    },
+                    recommended_action: {
+                      type: Type.STRING,
+                      description: 'One of: respond, clarify, complete',
+                    },
                   },
-                  understanding_level: {
-                    type: Type.STRING,
-                    description: 'One of: beginner, developing, strong',
-                  },
-                  identified_concepts: {
-                    type: Type.ARRAY,
-                    items: { type: Type.STRING },
-                    description: 'Checkpoint concepts clearly evidenced in learner response.',
-                  },
-                  misconceptions: {
-                    type: Type.ARRAY,
-                    items: { type: Type.STRING },
-                    description: 'Specific misconceptions spotted in learner reasoning.',
-                  },
-                  feedback: {
-                    type: Type.STRING,
-                    description:
-                      'Constructive, specific Socratic feedback grounded in the Concept Card without giving away the full solution.',
-                  },
-                  socratic_question: {
-                    type: Type.STRING,
-                    description:
-                      'One focused Socratic question guiding the next reasoning step, or empty string when complete/final.',
-                  },
-                  hint_suggestion: {
-                    type: Type.STRING,
-                    nullable: true,
-                    description:
-                      'Optional progressive hint grounded in the Concept Card hint plan, or null if not needed or disallowed.',
-                  },
-                  learning_progress: {
-                    type: Type.STRING,
-                    description: 'Short plain-language summary of current understanding progress.',
-                  },
-                  recommended_action: {
-                    type: Type.STRING,
-                    description: 'One of: respond, clarify, complete',
-                  },
+                  required: [
+                    'classification',
+                    'understanding_level',
+                    'identified_concepts',
+                    'misconceptions',
+                    'feedback',
+                    'socratic_question',
+                    'hint_suggestion',
+                    'learning_progress',
+                    'recommended_action',
+                  ],
                 },
-                required: [
-                  'classification',
-                  'understanding_level',
-                  'identified_concepts',
-                  'misconceptions',
-                  'feedback',
-                  'socratic_question',
-                  'hint_suggestion',
-                  'learning_progress',
-                  'recommended_action',
-                ],
               },
-            },
-          }),
-          config.aiTimeoutMs,
+            }),
+            timeoutMs,
+          ),
         );
         rawText = response.text;
       } catch (error) {
-        if (error instanceof AiUpstreamError) throw error;
-        const { status, message } = getUpstreamErrorDetails(error);
-        console.error('[GeminiService] Upstream API error:', status, message);
-        if (status === 400 || status === 403) {
-          throw new AiUpstreamError(
-            'Gemini API rejected the request credentials. Please verify GEMINI_API_KEY in Settings > Secrets.',
-            502,
-            'AI_AUTH_ERROR',
-          );
-        }
-        if (status === 429) {
-          throw new AiUpstreamError(
-            'Gemini API rate limit or quota reached. Please wait a moment and try again.',
-            429,
-            'AI_RATE_LIMIT',
-          );
-        }
-        if (status === 404) {
-          throw new AiUpstreamError(
-            `Configured Gemini model "${config.geminiModel}" was not found or is unsupported.`,
-            502,
-            'AI_MODEL_NOT_FOUND',
-          );
-        }
-        throw new AiUpstreamError(
-          'Unable to reach the AI evaluation service right now. Please try again shortly.',
-          502,
-          'AI_UPSTREAM_ERROR',
-        );
+        mapAndThrowUpstreamError(error, 'Evaluation');
       }
 
       try {
-        const parsedJson = JSON.parse((rawText ?? '').trim());
+        const parsedJson = JSON.parse(stripJsonCodeFences(rawText ?? '')) as Record<string, unknown>;
+        if (typeof parsedJson.hint_suggestion === 'string' && !parsedJson.hint_suggestion.trim()) {
+          parsedJson.hint_suggestion = null;
+        }
         const validated = aiEvaluationSchema.safeParse(parsedJson);
         if (!validated.success) {
           console.error('[GeminiService] Malformed AI JSON schema:', validated.error.flatten());
-          return buildSafeFallbackEvaluation(session);
+          return buildSafeFallbackEvaluation(conceptCard, session);
         }
         return validated.data;
       } catch {
         console.error('[GeminiService] Non-JSON AI output received');
-        return buildSafeFallbackEvaluation(session);
+        return buildSafeFallbackEvaluation(conceptCard, session);
       }
     },
 
@@ -245,63 +345,136 @@ export function createGeminiTutoringEvaluator(): TutoringAiEvaluator {
 
       let rawText: string | undefined;
       try {
-        const response = await withTimeout(
-          ai.models.generateContent({
-            model: config.geminiModel,
-            contents: prompt,
-            config: {
-              systemInstruction: SOCRATIC_SYSTEM_PROMPT,
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-              responseMimeType: 'application/json',
-              responseSchema: {
-                type: Type.OBJECT,
-                properties: {
-                  answer: {
-                    type: Type.STRING,
-                    description:
-                      'Concise, neutral explanation of the asked concept without revealing the complete practice problem solution.',
+        const response = await runWithTransientRetry((model, timeoutMs) =>
+          withTimeout(
+            ai.models.generateContent({
+              model,
+              contents: prompt,
+              config: {
+                systemInstruction: SOCRATIC_SYSTEM_PROMPT,
+                thinkingConfig: { thinkingLevel: getThinkingLevelForModel(model) },
+                responseMimeType: 'application/json',
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    answer: {
+                      type: Type.STRING,
+                      description:
+                        'Concise, neutral explanation of the asked concept without revealing the complete practice problem solution.',
+                    },
+                    follow_up_prompt: {
+                      type: Type.STRING,
+                      description:
+                        'Short prompt encouraging the learner to apply this clarification to the practice problem.',
+                    },
                   },
-                  follow_up_prompt: {
-                    type: Type.STRING,
-                    description:
-                      'Short prompt encouraging the learner to apply this clarification to the practice problem.',
-                  },
+                  required: ['answer', 'follow_up_prompt'],
                 },
-                required: ['answer', 'follow_up_prompt'],
               },
-            },
-          }),
-          config.aiTimeoutMs,
+            }),
+            timeoutMs,
+          ),
         );
         rawText = response.text;
       } catch (error) {
-        if (error instanceof AiUpstreamError) throw error;
-        const { status, message } = getUpstreamErrorDetails(error);
-        console.error('[GeminiService] Clarification API error:', status, message);
-        throw new AiUpstreamError(
-          'Unable to fetch clarification from the AI service right now.',
-          status === 429 ? 429 : 502,
-          'AI_UPSTREAM_ERROR',
-        );
+        mapAndThrowUpstreamError(error, 'Clarification');
       }
 
       try {
-        const parsedJson = JSON.parse((rawText ?? '').trim());
+        const parsedJson = JSON.parse(stripJsonCodeFences(rawText ?? ''));
         const validated = aiClarificationSchema.safeParse(parsedJson);
         if (!validated.success) {
-          return {
-            answer:
-              'Binary search repeatedly checks the middle index of the current sorted range [low, high] and narrows the range to either the left or right half without re-checking mid.',
-            follow_up_prompt: 'How would you apply that to the first step in the practice array?',
-          };
+          return buildSafeClarificationFallback(conceptCard);
         }
         return validated.data;
       } catch {
-        return {
-          answer:
-            'Binary search repeatedly checks the middle index of the current sorted range [low, high] and narrows the range to either the left or right half without re-checking mid.',
-          follow_up_prompt: 'How would you apply that to the first step in the practice array?',
-        };
+        return buildSafeClarificationFallback(conceptCard);
+      }
+    },
+
+    async answerOpenQuestion(
+      conceptCard: ConceptCard,
+      session: TutoringSession,
+      question: string,
+    ): Promise<OpenQuestionOutput> {
+      const ai = getClient();
+      const prompt = buildOpenQuestionPrompt(conceptCard, session, question);
+
+      let rawText: string | undefined;
+      try {
+        const response = await runWithTransientRetry((model, timeoutMs) =>
+          withTimeout(
+            ai.models.generateContent({
+              model,
+              contents: prompt,
+              config: {
+                systemInstruction: OPEN_CODING_QA_SYSTEM_PROMPT,
+                thinkingConfig: { thinkingLevel: getThinkingLevelForModel(model) },
+                responseMimeType: 'application/json',
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    answer: {
+                      type: Type.STRING,
+                      description:
+                        'Direct, thorough answer explaining the solution to the user coding problem or question.',
+                    },
+                    code: {
+                      type: Type.STRING,
+                      description:
+                        'Complete working code solution in the requested or appropriate programming language, or empty string if no code is applicable.',
+                    },
+                    language: {
+                      type: Type.STRING,
+                      description:
+                        'Programming language name (e.g., python, cpp, java, typescript, javascript, sql, text).',
+                    },
+                    complexity: {
+                      type: Type.STRING,
+                      description:
+                        'Time and space complexity summary if algorithmic, or short takeaway note.',
+                    },
+                  },
+                  required: ['answer', 'code', 'language', 'complexity'],
+                },
+              },
+            }),
+            timeoutMs,
+          ),
+        );
+        rawText = response.text;
+      } catch (error) {
+        mapAndThrowUpstreamError(error, 'OpenQuestion');
+      }
+
+      try {
+        const parsedJson = JSON.parse(stripJsonCodeFences(rawText ?? '')) as Record<string, unknown>;
+        if (typeof parsedJson.code === 'string' && !parsedJson.code.trim()) {
+          parsedJson.code = null;
+        }
+        const validated = aiOpenAnswerSchema.safeParse(parsedJson);
+        if (!validated.success) {
+          if (rawText && rawText.trim().length > 10) {
+            return {
+              answer: rawText.trim().slice(0, 7500),
+              code: null,
+              language: 'text',
+              complexity: '',
+            };
+          }
+          return buildSafeOpenQuestionFallback(conceptCard, question);
+        }
+        return validated.data;
+      } catch {
+        if (rawText && rawText.trim().length > 10) {
+          return {
+            answer: rawText.trim().slice(0, 7500),
+            code: null,
+            language: 'text',
+            complexity: '',
+          };
+        }
+        return buildSafeOpenQuestionFallback(conceptCard, question);
       }
     },
   };

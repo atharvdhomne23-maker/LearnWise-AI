@@ -53,3 +53,63 @@ export const aiClarificationSchema = z.object({
   answer: z.string().trim().min(5).max(900),
   follow_up_prompt: z.string().trim().max(400),
 });
+
+export const openAskBodySchema = z.object({
+  question: z
+    .string()
+    .trim()
+    .min(1, 'Please enter a coding problem or question.')
+    .max(4000, 'Please keep your question under 4,000 characters.'),
+  requestId: z.string().uuid().optional(),
+});
+
+export const aiOpenAnswerSchema = z.object({
+  answer: z.string().trim().min(2).max(8000),
+  code: z.string().max(8000).nullable(),
+  language: z.string().trim().max(60),
+  complexity: z.string().trim().max(400),
+});
+
+export const adminPasscodeSchema = z.object({
+  passcode: z
+    .string()
+    .trim()
+    .min(6, 'Admin passcode must be at least 6 characters.')
+    .max(120, 'Admin passcode is too long.'),
+});
+
+export const conceptCardUpsertSchema = z.object({
+  id: z
+    .string()
+    .trim()
+    .min(3)
+    .max(64)
+    .regex(/^[a-z0-9-]+$/, 'Card ID may only contain lowercase letters, numbers, and hyphens.'),
+  title: z.string().trim().min(3).max(120),
+  topic: z.string().trim().min(2).max(80),
+  difficulty: z.string().trim().min(2).max(40).default('Foundational'),
+  estimatedMinutes: z.number().int().min(3).max(60).default(10),
+  learningObjective: z.string().trim().min(10).max(600),
+  whatItIs: z.string().trim().min(10).max(500),
+  whyRequired: z.string().trim().min(10).max(500),
+  rangeReduction: z.string().trim().min(10).max(500),
+  termination: z.string().trim().min(10).max(500),
+  timeComplexity: z.string().trim().min(3).max(300),
+  practicePrompt: z.string().trim().min(15).max(800),
+  questionFocus: z.string().trim().min(5).max(300),
+  checkpoints: z
+    .array(
+      z.object({
+        id: z.string().trim().min(2).max(48),
+        label: z.string().trim().min(2).max(80),
+        description: z.string().trim().min(5).max(240),
+      }),
+    )
+    .min(2)
+    .max(5),
+  hint1Guidance: z.string().trim().min(10).max(400),
+  hint2Guidance: z.string().trim().min(10).max(400),
+  solutionAnswer: z.string().trim().min(3).max(300),
+  solutionExplanation: z.string().trim().min(10).max(800),
+  nextLearningRecommendation: z.string().trim().min(5).max(400).optional(),
+});

@@ -104,6 +104,7 @@ export interface PublicConceptCard {
   practiceProblem: PracticeProblem;
   evaluationCheckpoints: EvaluationCheckpoint[];
   codingExtension: Omit<CodingExtension, 'referenceImplementation'>;
+  isBuiltIn?: boolean;
 }
 
 export interface AiEvaluationOutput {
@@ -118,13 +119,33 @@ export interface AiEvaluationOutput {
   recommended_action: RecommendedAction;
 }
 
+export interface OpenQuestionOutput {
+  answer: string;
+  code: string | null;
+  language: string;
+  complexity: string;
+}
+
 export interface ConversationEntry {
   id: string;
   role: 'learner' | 'tutor' | 'system';
-  kind: 'attempt' | 'clarification_request' | 'feedback' | 'clarification' | 'solution' | 'summary';
+  kind:
+    | 'attempt'
+    | 'clarification_request'
+    | 'feedback'
+    | 'clarification'
+    | 'solution'
+    | 'summary'
+    | 'open_question'
+    | 'direct_answer';
   content: string;
   turnNumber: number;
   timestamp: string;
+  codeAnswer?: {
+    language: string;
+    code: string;
+    complexity: string;
+  } | null;
   evaluation?: {
     classification: ResponseClassification;
     understandingLevel: UnderstandingLevel;

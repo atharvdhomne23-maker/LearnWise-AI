@@ -1,447 +1,480 @@
-import { ArrowRight, BookOpen, CheckCircle2, Compass, FlaskConical, ShieldCheck } from 'lucide-react';
-import { useUiTheme } from '../context/UiThemeContext';
-import type { PublicConceptCard } from '../types/client';
-import { BinarySearchVisualizer } from './BinarySearchVisualizer';
 import {
-  CheckpointVerticalBars,
-  ConceptFoldersGrid,
-  type FolderTargetAction,
-  TurnCapsuleStrip,
-} from './TactileVisuals';
+  ArrowRight,
+  BarChart3,
+  BookOpen,
+  CheckCircle2,
+  Cpu,
+  FlaskConical,
+  Play,
+  RotateCcw,
+} from 'lucide-react';
+import { useState } from 'react';
+import { useUiTheme } from '../context/UiThemeContext';
+import type { PublicConceptCard, SessionHistoryEntry } from '../types/client';
+import { ConceptFoldersGrid, type FolderTargetAction } from './TactileVisuals';
 
 interface LandingPageProps {
-  conceptCard: PublicConceptCard | null;
-  onStartLearning: (initialTab?: 'notes' | 'problem' | 'coding') => void;
-  onOpenEvaluationLab: () => void;
+  conceptCards: PublicConceptCard[];
+  selectedCardId: string;
+  history: SessionHistoryEntry[];
+  onSelectCard: (cardId: string) => void;
+  onStartLearning: (initialTab?: 'notes' | 'problem' | 'coding', overrideCardId?: string) => void;
+  onOpenLearningOs: () => void;
+  onOpenAnalytics: () => void;
+  onOpenTech: () => void;
   isCreatingSession: boolean;
 }
 
+const MINI_TRACE_STEPS = [
+  { idx: 3, val: 22, range: 'low = 0, high = 7', note: 'mid = 3 (22 < 29) -> discard left half.' },
+  { idx: 5, val: 36, range: 'low = 4, high = 7', note: 'mid = 5 (36 > 29) -> discard right half.' },
+  { idx: 4, val: 29, range: 'low = 4, high = 4', note: 'mid = 4 (29 === 29) -> found target!' },
+];
+
 export function LandingPage({
-  conceptCard,
+  conceptCards,
+  selectedCardId,
+  history,
+  onSelectCard,
   onStartLearning,
-  onOpenEvaluationLab,
+  onOpenLearningOs,
+  onOpenAnalytics,
+  onOpenTech,
   isCreatingSession,
 }: LandingPageProps) {
   const { themeId, isDark } = useUiTheme();
+  const [traceIdx, setTraceIdx] = useState(0);
+  const [showSampleHint, setShowSampleHint] = useState(false);
 
-  const checkpoints = conceptCard?.evaluationCheckpoints ?? [
-    {
-      id: 'sorted-precondition',
-      label: 'Sorted Data Precondition',
-      description: 'Why sorted order allows discarding half the array safely.',
-    },
-    {
-      id: 'middle-selection',
-      label: 'Middle Element Selection',
-      description: 'Computing mid = floor((low + high) / 2) consistently.',
-    },
-    {
-      id: 'range-reduction',
-      label: 'Half-Space Reduction',
-      description: 'Updating low = mid + 1 or high = mid - 1 to exclude mid.',
-    },
-    {
-      id: 'termination-condition',
-      label: 'Termination Condition',
-      description: 'Stopping when target matches or when low > high.',
-    },
-    {
-      id: 'logarithmic-rationale',
-      label: 'Why It Works (Halving Rationale)',
-      description: 'Explaining O(log n) step reduction over linear scan.',
-    },
-  ];
+  const conceptCard =
+    conceptCards.find((c) => c.id === selectedCardId) ?? conceptCards[0] ?? null;
+
+  const shortTopic = conceptCard?.title.split(':')[0] ?? 'Binary Search';
+  const checkpoints = conceptCard?.evaluationCheckpoints ?? [];
+  const currentTrace = MINI_TRACE_STEPS[traceIdx];
 
   const handleFolderSelect = (action: FolderTargetAction) => {
     if (action === 'evaluation') {
-      onOpenEvaluationLab();
+      onOpenTech();
     } else {
-      onStartLearning(action);
+      onStartLearning(action, conceptCard?.id);
     }
   };
 
-  if (themeId === 'midnight') {
-    return (
-      <main className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8">
-        <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <p className="text-xs font-medium text-slate-400">
-              Teach, Don't Tell · Ephemeral Socratic Learning Companion
-            </p>
-            <h1 className="mt-1 font-display text-2xl font-bold tracking-tight text-white sm:text-3xl">
-              Overview
-            </h1>
-          </div>
-          <span className="text-xs text-slate-400">
-            No registration required · Server-enforced 3 turns & 2 hints
-          </span>
-        </div>
+  const completedCount = history.filter((h) => h.status === 'COMPLETED').length;
+  const latestRun = history[0] ?? null;
 
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-stretch">
-          <div className="flex flex-col gap-5 lg:col-span-5">
-            <BinarySearchVisualizer compact />
+  const primaryCtaClass = isDark
+    ? 'bg-violet-600 text-white hover:bg-violet-500 shadow-sm'
+    : themeId === 'editorial'
+      ? 'bg-gradient-to-r from-violet-600 to-indigo-600 text-white hover:from-violet-700 hover:to-indigo-700 shadow-sm'
+      : 'bg-[#F97316] text-white hover:bg-orange-600 shadow-sm';
 
-            <section className="flex-1 rounded-2xl border border-white/10 bg-[#141221] p-5">
-              <div className="flex items-center justify-between gap-3 border-b border-white/10 pb-3.5">
-                <div>
-                  <h2 className="font-display text-sm font-semibold text-white">
-                    Concept Card Flow
-                  </h2>
-                  <p className="mt-0.5 text-xs text-slate-400">
-                    Four core ideas evaluated during your tutoring session
-                  </p>
-                </div>
-                <span className="font-mono text-xs text-slate-400 tabular-nums">
-                  {conceptCard?.estimatedMinutes ?? 10} min
-                </span>
-              </div>
+  const secondaryCtaClass = isDark
+    ? 'border-white/15 bg-white/[0.06] text-white hover:bg-white/10'
+    : 'border-stone-200 bg-white text-stone-900 hover:bg-stone-50 shadow-xs';
 
-              <div className="mt-4 space-y-3">
-                {checkpoints.slice(0, 4).map((cp, index) => (
-                  <div
-                    key={cp.id}
-                    className="flex items-center justify-between gap-4 rounded-xl border border-white/10 bg-[#19162B] px-4 py-3"
-                  >
-                    <div className="flex items-start gap-3.5 min-w-0">
-                      <span className="mt-0.5 font-mono text-xs font-semibold text-violet-300 tabular-nums shrink-0">
-                        0{index + 1}
-                      </span>
-                      <div className="min-w-0">
-                        <div className="text-sm font-medium text-white truncate">{cp.label}</div>
-                        <p className="mt-0.5 text-xs text-slate-400 line-clamp-1">{cp.description}</p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={isCreatingSession}
-                      onClick={() => onStartLearning('problem')}
-                      className="rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-slate-950 transition-colors hover:bg-slate-200 disabled:opacity-60 whitespace-nowrap shrink-0"
-                    >
-                      Practice
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </section>
-          </div>
-
-          <div className="flex flex-col gap-5 lg:col-span-4">
-            <div className="grid grid-cols-2 gap-4">
-              <div className="rounded-2xl border border-white/10 bg-[#141221] p-4">
-                <div className="font-mono text-2xl font-bold text-white tabular-nums">3</div>
-                <div className="mt-1 text-xs font-medium text-slate-400">Max Learner Turns</div>
-                <div className="mt-2 text-[11px] text-emerald-400">Enforced on server</div>
-              </div>
-              <div className="rounded-2xl border border-white/10 bg-[#141221] p-4">
-                <div className="font-mono text-2xl font-bold text-white tabular-nums">2</div>
-                <div className="mt-1 text-xs font-medium text-slate-400">Progressive Hints</div>
-                <div className="mt-2 text-[11px] text-violet-300">Unlocked step by step</div>
-              </div>
-            </div>
-
-            <section className="flex items-center justify-between gap-4 rounded-2xl border border-white/10 bg-[#141221] p-5">
-              <div>
-                <div className="font-mono text-xl font-bold text-white tabular-nums">
-                  5 Checkpoints
-                </div>
-                <div className="mt-1 text-xs text-slate-400">
-                  Binary Search Understanding Rubric
-                </div>
-                <p className="mt-2.5 text-xs leading-relaxed text-slate-300">
-                  Clarifications stay neutral and never waste your 3 reasoning attempts.
-                </p>
-              </div>
-              <div className="relative flex h-24 w-24 shrink-0 items-center justify-center">
-                <svg viewBox="0 0 100 100" className="h-24 w-24 -rotate-90" aria-hidden="true">
-                  <circle cx="50" cy="50" r="40" fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="10" />
-                  <circle cx="50" cy="50" r="40" fill="none" stroke="#8B5CF6" strokeWidth="10" strokeLinecap="round" strokeDasharray="251.2" strokeDashoffset="100" />
-                </svg>
-                <span className="absolute font-mono text-sm font-semibold text-white tabular-nums">0 / 5</span>
-              </div>
-            </section>
-
-            <section className="flex-1 rounded-2xl border border-white/10 bg-[#141221] p-5">
-              <div className="flex items-center justify-between">
-                <h2 className="font-display text-sm font-semibold text-white">Learning Activities</h2>
-                <span className="text-xs text-slate-400">Ready to launch</span>
-              </div>
-              <div className="mt-4 space-y-3.5">
-                <div className="rounded-xl border border-violet-500/25 bg-gradient-to-br from-violet-950/60 to-[#19162B] p-4">
-                  <div className="flex items-center gap-2 text-sm font-semibold text-white">
-                    <BookOpen className="h-4 w-4 text-violet-300 shrink-0" />
-                    <span>{conceptCard?.title ?? 'Binary Search: Divide-and-Conquer'}</span>
-                  </div>
-                  <p className="mt-2 text-xs leading-relaxed text-slate-300">
-                    Trace target 29 in [4, 9, 15, 22, 29, 36, 41, 50], explain sortedness, and prove termination.
-                  </p>
-                  <div className="mt-3.5 flex items-center justify-between gap-3">
-                    <span className="text-[11px] text-slate-400">Algorithms · Foundational</span>
-                    <button
-                      type="button"
-                      disabled={isCreatingSession}
-                      onClick={() => onStartLearning('notes')}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-950 transition-colors hover:bg-slate-200 disabled:opacity-60 whitespace-nowrap"
-                    >
-                      <span>{isCreatingSession ? 'Starting...' : 'Continue'}</span>
-                      <ArrowRight className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-
-                <div className="rounded-xl border border-violet-500/20 bg-gradient-to-br from-indigo-950/50 to-[#171427] p-4">
-                  <div className="flex items-center gap-2 text-sm font-semibold text-white">
-                    <FlaskConical className="h-4 w-4 text-violet-300 shrink-0" />
-                    <span>Six Official Evaluation Scenarios</span>
-                  </div>
-                  <p className="mt-2 text-xs leading-relaxed text-slate-300">
-                    Run live API scenarios covering correct reasoning, hints, 3-turn exhaustion, Show Solution, off-topic redirect, and prompt injection defense.
-                  </p>
-                  <div className="mt-3.5 flex items-center justify-between gap-3">
-                    <span className="text-[11px] text-slate-400">Live API verification</span>
-                    <button
-                      type="button"
-                      onClick={onOpenEvaluationLab}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-950 transition-colors hover:bg-slate-200 whitespace-nowrap"
-                    >
-                      <span>Open Lab</span>
-                      <ArrowRight className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </section>
-          </div>
-
-          <div className="flex flex-col gap-5 lg:col-span-3">
-            <section className="rounded-2xl border border-white/10 bg-[#141221] p-5">
-              <div className="flex items-center gap-2 text-xs font-medium text-violet-300">
-                <ShieldCheck className="h-4 w-4 shrink-0" />
-                <span>Private Ephemeral Session</span>
-              </div>
-              <h2 className="mt-2.5 font-display text-xl font-bold leading-snug text-white text-balance">
-                Don't just get the answer. Understand why.
-              </h2>
-              <p className="mt-2.5 text-xs leading-relaxed text-slate-300">
-                LearnWise AI acts as a patient Socratic tutor—spotting misconceptions, asking one focused question at a time, and never giving away the answer prematurely.
-              </p>
-              <button
-                type="button"
-                disabled={isCreatingSession}
-                onClick={() => onStartLearning()}
-                className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-violet-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-violet-500 disabled:opacity-60"
-              >
-                <span>{isCreatingSession ? 'Starting Activity...' : 'Start Learning'}</span>
-                <ArrowRight className="h-4 w-4" />
-              </button>
-            </section>
-
-            <section className="flex flex-1 flex-col justify-between rounded-2xl border border-white/10 bg-[#141221] p-5">
-              <div>
-                <div className="flex items-center justify-between">
-                  <h2 className="font-display text-sm font-semibold text-white">Socratic AI Tutor</h2>
-                  <Compass className="h-4 w-4 text-violet-300" />
-                </div>
-                <div className="my-5 flex items-center justify-center">
-                  <div className="flex h-20 w-20 items-center justify-center rounded-full border border-violet-400/30 bg-gradient-to-br from-violet-600/30 via-indigo-600/20 to-transparent">
-                    <svg viewBox="0 0 48 48" className="h-10 w-10 text-violet-300" fill="none" aria-hidden="true">
-                      <circle cx="24" cy="24" r="17" stroke="currentColor" strokeWidth="1.5" strokeDasharray="4 3" />
-                      <path d="M16 24h16M24 16v16" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-                      <circle cx="24" cy="24" r="4" fill="currentColor" />
-                    </svg>
-                  </div>
-                </div>
-                <div className="rounded-xl border border-white/10 bg-[#19162B] p-3.5 text-xs leading-relaxed text-slate-300">
-                  "Before we trace step 2, why does comparing <code className="font-mono text-violet-300">array[3] = 22</code> against <code className="font-mono text-violet-300">29</code> allow us to safely discard indices 0 through 3?"
-                </div>
-              </div>
-              <div className="mt-4 space-y-2 border-t border-white/10 pt-4 text-xs text-slate-300">
-                <div className="flex items-center gap-2">
-                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-                  <span>Targeted misconception feedback</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-                  <span>Show Solution exit anytime</span>
-                </div>
-              </div>
-            </section>
-          </div>
-        </div>
-      </main>
-    );
-  }
-
-  // Editorial Mix (Default) & Warm Ivory UI
-  const isEditorial = themeId === 'editorial';
+  const cardSurface = isDark
+    ? 'border-white/12 bg-[#141221] shadow-xl'
+    : 'border-indigo-950/10 bg-white shadow-lg shadow-indigo-950/5';
 
   return (
-    <main className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
-      {/* Top Row: Ink-Black Editorial Focus Split + Warm Capsule Turn/Checkpoint Tracker */}
-      <section className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-stretch">
-        {/* Left: Editorial Ink-Black Focus Card (Image 1 "Today" inspiration) + White Lower Sheet */}
-        <div
-          className={`overflow-hidden rounded-3xl border lg:col-span-6 flex flex-col justify-between ${
-            isEditorial
-              ? 'border-stone-900 bg-[#111113] text-white shadow-sm'
-              : 'border-orange-950/10 bg-white text-stone-950 shadow-xs'
-          }`}
-        >
-          <div className="p-6 sm:p-8">
-            <div className="flex items-center justify-between gap-3">
-              <span
-                className={`font-display text-xs font-semibold ${
-                  isEditorial ? 'text-amber-300' : 'text-[#F97316]'
-                }`}
-              >
-                Today's Concept · Algorithms & Searching
-              </span>
-              <span
-                className={`font-mono text-xs tabular-nums ${
-                  isEditorial ? 'text-stone-400' : 'text-stone-500'
-                }`}
-              >
-                {conceptCard?.estimatedMinutes ?? 10} min · No login
-              </span>
-            </div>
-
-            <h1 className="mt-4 font-display text-3xl font-bold leading-[1.15] tracking-tight sm:text-4xl text-balance">
-              Don't just get the answer.{' '}
-              <span className={isEditorial ? 'text-amber-300' : 'text-[#F97316]'}>
-                Understand why
-              </span>{' '}
-              Binary Search works.
-            </h1>
-
-            <p
-              className={`mt-4 max-w-xl text-sm leading-relaxed ${
-                isEditorial ? 'text-stone-300' : 'text-stone-600'
+    <main className="overflow-x-hidden">
+      {/* Showcase Hero Section inspired by crisp grid + pastel aurora + 3-card interactive trio */}
+      <section className={`relative border-b ${isDark ? 'border-white/10' : 'border-indigo-950/10 bg-hero-aurora'}`}>
+        <div className="mx-auto max-w-[1320px] px-4 pt-10 pb-12 sm:px-6 lg:px-8 lg:pt-14 lg:pb-16">
+          {/* Interactive Announcement Bar */}
+          <div className="flex justify-center">
+            <button
+              type="button"
+              onClick={onOpenLearningOs}
+              className={`inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                isDark
+                  ? 'border-violet-400/30 bg-violet-600/15 text-violet-200 hover:bg-violet-600/25'
+                  : themeId === 'editorial'
+                    ? 'border-amber-300 bg-[#FEF08A] text-stone-950 hover:bg-amber-200'
+                    : 'border-orange-300 bg-orange-100 text-stone-950 hover:bg-orange-200'
               }`}
             >
-              Reason through sortedness, midpoint selection, half-space elimination, and loop
-              termination across 3 guided turns with up to 2 progressive hints.
+              <span>Interactive Learning OS & 5 Socratic Topics live</span>
+              <span className="font-bold">Explore OS →</span>
+            </button>
+          </div>
+
+          {/* Centered Hero Display Headline */}
+          <div className="mx-auto mt-6 max-w-3xl text-center">
+            <h1
+              className={`font-display text-4xl font-bold tracking-tight leading-[1.08] sm:text-5xl lg:text-[3.5rem] text-balance ${
+                isDark ? 'text-white' : 'text-stone-950'
+              }`}
+            >
+              Understand Why, Reason Deeply with AI
+            </h1>
+            <p
+              className={`mx-auto mt-4 max-w-xl text-sm leading-relaxed sm:text-base ${
+                isDark ? 'text-slate-300' : 'text-stone-600'
+              }`}
+            >
+              Master algorithms and Operating Systems with Socratic AI feedback that pinpoints
+              misconceptions, guides step-by-step reasoning, and tracks every checkpoint—without
+              spoiling the answer.
             </p>
 
-            <div className="mt-6 flex flex-wrap items-center gap-3">
+            {/* Two Primary Hero Actions — Website Focused (No App Download) */}
+            <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={onOpenLearningOs}
+                className={`inline-flex items-center gap-2 rounded-xl border px-5 py-2.5 text-sm font-semibold transition-colors whitespace-nowrap ${secondaryCtaClass}`}
+              >
+                <Cpu className="h-4 w-4" />
+                <span>Explore Learning OS</span>
+              </button>
+
               <button
                 type="button"
                 disabled={isCreatingSession}
-                onClick={() => onStartLearning('notes')}
-                className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold transition-colors disabled:opacity-60 whitespace-nowrap ${
-                  isEditorial
-                    ? 'bg-[#FACC15] text-stone-950 hover:bg-amber-300'
-                    : 'bg-[#F97316] text-white hover:bg-orange-600'
-                }`}
+                onClick={() => onStartLearning('notes', conceptCard?.id)}
+                className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold transition-colors disabled:opacity-60 whitespace-nowrap ${primaryCtaClass}`}
               >
-                <span>{isCreatingSession ? 'Starting Activity...' : 'Start Learning'}</span>
+                <span>{isCreatingSession ? 'Starting Session...' : 'Start Learning'}</span>
                 <ArrowRight className="h-4 w-4" />
               </button>
+            </div>
+          </div>
 
-              <button
-                type="button"
-                onClick={onOpenEvaluationLab}
-                className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-semibold transition-colors whitespace-nowrap ${
-                  isEditorial
-                    ? 'border-white/20 bg-white/10 text-white hover:bg-white/15'
-                    : 'border-stone-200 bg-stone-50 text-stone-800 hover:bg-stone-100'
+          {/* Three Layered Interactive Product Showcase Cards */}
+          <div className="relative mt-11 grid grid-cols-1 items-center gap-5 lg:grid-cols-12 lg:gap-4">
+            {/* Left Tilted Card: Interactive Trace & Hint Preview */}
+            <div
+              className={`rounded-3xl border p-5 transition-transform duration-200 lg:col-span-4 lg:-rotate-3 lg:hover:rotate-0 ${cardSurface}`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h2 className={`font-display text-sm font-bold ${isDark ? 'text-white' : 'text-stone-950'}`}>
+                  Step through what happens next
+                </h2>
+                <button
+                  type="button"
+                  aria-label="Reset home trace preview"
+                  onClick={() => setTraceIdx(0)}
+                  className={`rounded-lg p-1.5 ${isDark ? 'text-slate-400 hover:bg-white/10' : 'text-stone-500 hover:bg-stone-100'}`}
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              {/* Interactive Mini Array Trace */}
+              <div className="mt-4 grid grid-cols-3 gap-2">
+                {MINI_TRACE_STEPS.map((st, idx) => (
+                  <button
+                    key={st.idx}
+                    type="button"
+                    onClick={() => setTraceIdx(idx)}
+                    className={`rounded-2xl border p-2.5 text-center font-mono transition-colors ${
+                      idx === traceIdx
+                        ? isDark
+                          ? 'border-violet-400 bg-violet-600/25 text-white'
+                          : 'border-violet-600 bg-violet-50 text-violet-950'
+                        : isDark
+                          ? 'border-white/10 bg-[#0D0C17] text-slate-400'
+                          : 'border-stone-200 bg-stone-50 text-stone-600'
+                    }`}
+                  >
+                    <div className="text-[10px]">mid={st.idx}</div>
+                    <div className="mt-0.5 text-sm font-bold tabular-nums">{st.val}</div>
+                  </button>
+                ))}
+              </div>
+
+              <div className={`mt-3 rounded-2xl border px-3.5 py-2.5 text-xs ${isDark ? 'border-white/10 bg-[#0D0C17] text-slate-300' : 'border-stone-200 bg-stone-50 text-stone-700'}`}>
+                <div className="font-mono text-[11px] font-semibold text-violet-600 dark:text-violet-300">
+                  {currentTrace.range}
+                </div>
+                <p className="mt-1">{currentTrace.note}</p>
+              </div>
+
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTraceIdx((i) => (i + 1) % MINI_TRACE_STEPS.length)}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold ${primaryCtaClass}`}
+                >
+                  <Play className="h-3 w-3" />
+                  <span>Next Step</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSampleHint((s) => !s)}
+                  className={`rounded-xl border px-3 py-1.5 text-xs font-medium ${secondaryCtaClass}`}
+                >
+                  {showSampleHint ? 'Hide Hint 1' : 'Preview Hint 1'}
+                </button>
+              </div>
+
+              {showSampleHint && (
+                <p className={`mt-3 rounded-xl border px-3 py-2 text-xs ${isDark ? 'border-amber-400/30 bg-amber-500/10 text-amber-100' : 'border-amber-300 bg-[#FEF08A]/70 text-stone-900'}`}>
+                  Socratic Hint: Compare the middle index first—because the array is sorted, any larger target eliminates the left half.
+                </p>
+              )}
+            </div>
+
+            {/* Center Focal Interactive Card: Active Track + Topic Selector + Launch */}
+            <div
+              className={`relative z-10 rounded-[28px] border-2 p-6 lg:col-span-4 ${
+                isDark
+                  ? 'border-violet-400/40 bg-[#181529] shadow-2xl'
+                  : 'border-stone-900/15 bg-white shadow-xl'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <div>
+                  <div className={`text-[11px] ${isDark ? 'text-slate-400' : 'text-stone-500'}`}>
+                    Active Workspace
+                  </div>
+                  <div className={`font-display text-sm font-bold ${isDark ? 'text-white' : 'text-stone-950'}`}>
+                    LearnWise Companion
+                  </div>
+                </div>
+                <div className="font-mono text-xs font-bold tabular-nums text-violet-600 dark:text-violet-300">
+                  {history.length} Runs · {completedCount} Won
+                </div>
+              </div>
+
+              {/* Interactive Topic Pills */}
+              <div
+                role="group"
+                aria-label="Select Concept Card Topic"
+                className="mt-4 flex flex-wrap gap-1.5"
+              >
+                {conceptCards.map((card) => {
+                  const active = card.id === (conceptCard?.id ?? selectedCardId);
+                  return (
+                    <button
+                      key={card.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => onSelectCard(card.id)}
+                      className={`rounded-xl px-2.5 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                        active
+                          ? primaryCtaClass
+                          : isDark
+                            ? 'bg-white/[0.06] text-slate-300 hover:bg-white/10'
+                            : 'bg-stone-100 text-stone-700 hover:bg-stone-200'
+                      }`}
+                    >
+                      {card.title.split(':')[0]}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Daily Socratic Challenge Box */}
+              <div
+                className={`mt-4 rounded-2xl border p-4 ${
+                  isDark
+                    ? 'border-violet-500/30 bg-gradient-to-br from-violet-950/60 to-[#121020]'
+                    : 'border-violet-200 bg-gradient-to-br from-violet-50/80 via-white to-indigo-50/70'
                 }`}
               >
-                <span>Run 6 Scenarios</span>
-              </button>
-            </div>
-          </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className={`font-display text-sm font-bold ${isDark ? 'text-white' : 'text-stone-950'}`}>
+                    Today's Socratic Challenge
+                  </span>
+                  <span className={`font-mono text-[11px] tabular-nums ${isDark ? 'text-violet-300' : 'text-violet-700'}`}>
+                    {checkpoints.length || 5} Checkpoints
+                  </span>
+                </div>
 
-          {/* Lower Contrast Drawer (Image 1 "From your chats" bottom white sheet) */}
-          <div
-            className={`rounded-t-3xl p-5 sm:p-6 ${
-              isEditorial
-                ? 'bg-white text-stone-950'
-                : 'border-t border-orange-950/10 bg-[#FFF9F6] text-stone-950'
-            }`}
-          >
-            <div className="flex items-center justify-between text-xs font-semibold text-stone-500">
-              <span>Live Socratic Dialogue Preview</span>
-              <span className="font-mono tabular-nums">3 turns · 2 hints</span>
-            </div>
+                <div className={`mt-1.5 text-xs font-semibold ${isDark ? 'text-violet-200' : 'text-violet-900'}`}>
+                  {conceptCard?.title ?? 'Binary Search: Divide-and-Conquer'}
+                </div>
 
-            <div className="mt-3 space-y-2.5">
-              <div className="rounded-2xl bg-[#3B82F6] px-4 py-2.5 text-xs font-medium text-white">
-                <span className="font-bold">Learner:</span> We compare target 29 against the middle
-                element 22, then search the right half.
-              </div>
-              <div className="rounded-2xl bg-[#FEF08A] px-4 py-2.5 text-xs font-medium text-stone-950">
-                <span className="font-bold">LearnWise Tutor:</span> Good start identifying 22. Why
-                must the array be sorted before discarding the left half, and what exact index does{' '}
-                <code className="font-mono font-bold">low</code> move to?
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Right: Warm Ivory Turn Capsules + Checkpoint Vertical Bars + Interactive Array */}
-        <div className="flex flex-col gap-5 lg:col-span-6">
-          <section
-            className={`rounded-3xl border p-5 sm:p-6 ${
-              isEditorial
-                ? 'border-stone-900/15 bg-white shadow-xs'
-                : 'border-orange-950/10 bg-white shadow-xs'
-            }`}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="font-display text-base font-bold text-stone-950">
-                  Guided Turn & Checkpoint Structure
-                </h2>
-                <p className="mt-0.5 text-xs text-stone-600">
-                  Server-enforced pacing with neutral clarification support
+                <p className={`mt-1.5 text-xs leading-relaxed line-clamp-2 ${isDark ? 'text-slate-300' : 'text-stone-600'}`}>
+                  {conceptCard?.learningObjective ??
+                    'Explain preconditions, midpoint step logic, and termination across 3 guided turns.'}
                 </p>
+
+                <button
+                  type="button"
+                  disabled={isCreatingSession}
+                  onClick={() => onStartLearning('notes', conceptCard?.id)}
+                  className={`mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold transition-colors disabled:opacity-60 ${primaryCtaClass}`}
+                >
+                  <span>{isCreatingSession ? 'Launching Study Hub...' : `Continue ${shortTopic}`}</span>
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
               </div>
-              <span className="font-mono text-xs font-semibold text-stone-500 tabular-nums">
-                5 Checkpoints
-              </span>
-            </div>
 
-            <div className="mt-4">
-              <TurnCapsuleStrip
-                turnCount={0}
-                maxTurns={3}
-                hintsUsed={0}
-                maxHints={2}
-                clarificationsUsed={0}
-                maxClarifications={2}
-              />
-            </div>
-
-            <div className="mt-5 border-t border-stone-200/80 pt-4">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold text-stone-800">
-                  Binary Search Concept Checkpoints
+              <div className="mt-4 flex items-center justify-between text-xs">
+                <span className={isDark ? 'text-slate-400' : 'text-stone-600'}>
+                  Max 3 turns · 2 hints · Neutral clarify
                 </span>
-                <span className="text-stone-500">Evidenced during your run</span>
+                <button
+                  type="button"
+                  onClick={onOpenAnalytics}
+                  className={`font-semibold hover:underline ${isDark ? 'text-violet-300' : 'text-violet-700'}`}
+                >
+                  Analytics →
+                </button>
               </div>
-              <CheckpointVerticalBars checkpoints={checkpoints} identifiedConcepts={[]} />
             </div>
-          </section>
 
-          <BinarySearchVisualizer compact />
+            {/* Right Tilted Card: Analytics & History Snapshot */}
+            <div
+              className={`rounded-3xl border p-5 transition-transform duration-200 lg:col-span-4 lg:rotate-3 lg:hover:rotate-0 ${cardSurface}`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h2 className={`font-display text-sm font-bold ${isDark ? 'text-white' : 'text-stone-950'}`}>
+                  This Session
+                </h2>
+                <BarChart3 className={`h-4 w-4 ${isDark ? 'text-violet-300' : 'text-violet-600'}`} />
+              </div>
+
+              <div className="mt-2 flex items-baseline gap-2">
+                <span className={`font-mono text-2xl font-bold tabular-nums ${isDark ? 'text-white' : 'text-stone-950'}`}>
+                  {history.length > 0 ? `${completedCount}/${history.length}` : '0/5'}
+                </span>
+                <span className={`text-xs ${isDark ? 'text-slate-400' : 'text-stone-600'}`}>
+                  {history.length > 0 ? 'runs mastered in history' : 'checkpoints ready to prove'}
+                </span>
+              </div>
+
+              {/* Dynamic Bar Snapshot */}
+              <div className="mt-4 grid grid-cols-5 items-end gap-2 h-24 pt-2">
+                {(checkpoints.length > 0 ? checkpoints.slice(0, 5) : MINI_TRACE_STEPS).map((item, idx) => {
+                  const cpLabel = 'label' in item ? item.label : `Step ${idx + 1}`;
+                  const proven = latestRun?.checkpointsDemonstrated.includes(cpLabel) ?? false;
+                  const barHeights = ['h-12', 'h-16', 'h-20', 'h-14', 'h-18'];
+                  return (
+                    <div key={idx} className="flex flex-col items-center gap-1">
+                      <div
+                        className={`w-full rounded-t-xl transition-colors ${
+                          proven
+                            ? 'h-20 bg-emerald-500'
+                            : `${barHeights[idx % barHeights.length]} ${isDark ? 'bg-violet-500/40' : 'bg-violet-200'}`
+                        }`}
+                      />
+                      <span className="font-mono text-[10px] opacity-75">C{idx + 1}</span>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="mt-4 flex items-center justify-between border-t pt-3 text-xs border-stone-200/70 dark:border-white/10">
+                <span className={isDark ? 'text-slate-400' : 'text-stone-600'}>
+                  {latestRun ? `Latest: ${latestRun.status}` : 'Ready to record runs'}
+                </span>
+                <button
+                  type="button"
+                  onClick={onOpenAnalytics}
+                  className={`inline-flex items-center gap-1 font-semibold ${isDark ? 'text-violet-300' : 'text-violet-700'}`}
+                >
+                  <span>History</span>
+                  <ArrowRight className="h-3 w-3" />
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
 
-      {/* Bottom Row: Tactile Colored Concept Folders (Image 1 "Saved" inspiration) */}
-      <section className="mt-8">
-        <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
+      {/* Below Hero: Differentiated Interactive Pages + Tactile Concept Card Folders */}
+      <section className="mx-auto max-w-[1320px] px-4 py-10 sm:px-6 lg:px-8">
+        <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
           <div>
-            <h2 className="font-display text-xl font-bold text-stone-950">
-              Concept Card Folders
+            <h2 className={`font-display text-xl font-bold ${isDark ? 'text-white' : 'text-stone-950'}`}>
+              Dedicated Learning Modules
             </h2>
-            <p className="mt-0.5 text-xs text-stone-600">
-              Jump directly into any section of the Binary Search learning companion
+            <p className={`mt-1 text-xs ${isDark ? 'text-slate-400' : 'text-stone-600'}`}>
+              Jump straight into Socratic Study Hub, Interactive Learning OS, History Analytics, or Tech Scenarios
             </p>
           </div>
           <span className={`text-xs font-medium ${isDark ? 'text-slate-400' : 'text-stone-500'}`}>
-            4 interactive modules · Click any folder to open
+            Click any module or folder to open
           </span>
         </div>
 
+        {/* Differentiated Page Cards */}
+        <div className="mb-8 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <button
+            type="button"
+            onClick={() => onStartLearning('notes', conceptCard?.id)}
+            className={`group rounded-2xl border p-5 text-left transition-transform hover:-translate-y-0.5 ${cardSurface}`}
+          >
+            <div className="flex items-center justify-between">
+              <BookOpen className="h-5 w-5 text-violet-600 dark:text-violet-300" />
+              <ArrowRight className="h-4 w-4 opacity-60 group-hover:translate-x-0.5 transition-transform" />
+            </div>
+            <h3 className={`mt-3 font-display text-base font-bold ${isDark ? 'text-white' : 'text-stone-950'}`}>
+              Study Hub
+            </h3>
+            <p className={`mt-1 text-xs leading-relaxed ${isDark ? 'text-slate-400' : 'text-stone-600'}`}>
+              3-turn Socratic tutor, progressive hints, concept notes, visualizers, and Web Worker code sandbox.
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenLearningOs}
+            className={`group rounded-2xl border p-5 text-left transition-transform hover:-translate-y-0.5 ${cardSurface}`}
+          >
+            <div className="flex items-center justify-between">
+              <Cpu className="h-5 w-5 text-blue-600 dark:text-blue-300" />
+              <ArrowRight className="h-4 w-4 opacity-60 group-hover:translate-x-0.5 transition-transform" />
+            </div>
+            <h3 className={`mt-3 font-display text-base font-bold ${isDark ? 'text-white' : 'text-stone-950'}`}>
+              Learning OS
+            </h3>
+            <p className={`mt-1 text-xs leading-relaxed ${isDark ? 'text-slate-400' : 'text-stone-600'}`}>
+              Interactive CPU scheduling Gantt charts, LRU/FIFO paging simulator, PCB state machine, and console.
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenAnalytics}
+            className={`group rounded-2xl border p-5 text-left transition-transform hover:-translate-y-0.5 ${cardSurface}`}
+          >
+            <div className="flex items-center justify-between">
+              <BarChart3 className="h-5 w-5 text-emerald-600 dark:text-emerald-300" />
+              <ArrowRight className="h-4 w-4 opacity-60 group-hover:translate-x-0.5 transition-transform" />
+            </div>
+            <h3 className={`mt-3 font-display text-base font-bold ${isDark ? 'text-white' : 'text-stone-950'}`}>
+              Analytics & History
+            </h3>
+            <p className={`mt-1 text-xs leading-relaxed ${isDark ? 'text-slate-400' : 'text-stone-600'}`}>
+              Track completed runs, replay topics, inspect checkpoints proven, and review full summaries.
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenTech}
+            className={`group rounded-2xl border p-5 text-left transition-transform hover:-translate-y-0.5 ${cardSurface}`}
+          >
+            <div className="flex items-center justify-between">
+              <FlaskConical className="h-5 w-5 text-amber-600 dark:text-amber-300" />
+              <ArrowRight className="h-4 w-4 opacity-60 group-hover:translate-x-0.5 transition-transform" />
+            </div>
+            <h3 className={`mt-3 font-display text-base font-bold ${isDark ? 'text-white' : 'text-stone-950'}`}>
+              Tech & Scenarios
+            </h3>
+            <p className={`mt-1 text-xs leading-relaxed ${isDark ? 'text-slate-400' : 'text-stone-600'}`}>
+              Run all 6 official Gemini evaluation scenarios live and publish custom Concept Cards in Studio.
+            </p>
+          </button>
+        </div>
+
+        {/* Tactile Concept Card Folders */}
+        <div className="mb-3 flex items-center justify-between">
+          <h3 className={`font-display text-base font-bold ${isDark ? 'text-white' : 'text-stone-950'}`}>
+            Concept Card Folders · {shortTopic}
+          </h3>
+          <div className={`inline-flex items-center gap-1.5 text-xs ${isDark ? 'text-slate-400' : 'text-stone-500'}`}>
+            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+            <span>No registration required</span>
+          </div>
+        </div>
         <ConceptFoldersGrid onSelectFolder={handleFolderSelect} />
       </section>
     </main>

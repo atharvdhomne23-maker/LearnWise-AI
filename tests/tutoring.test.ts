@@ -137,6 +137,15 @@ function createDeterministicEvaluator(): TutoringAiEvaluator {
         follow_up_prompt: 'Try applying that definition to index 3 in the practice array.',
       };
     },
+
+    async answerOpenQuestion(_conceptCard, _session, question) {
+      return {
+        answer: `Direct solution for: ${question}`,
+        code: `function solve() {\n  // Full working implementation for: ${question.slice(0, 40)}\n  return true;\n}`,
+        language: 'typescript',
+        complexity: 'Time: O(log n) or optimal problem complexity, Space: O(1)',
+      };
+    },
   };
 }
 
@@ -601,9 +610,248 @@ describe('LearnWise AI Backend Integration & Six Official Evaluation Scenarios',
 
     // 3. Capacity cap prevents memory exhaustion (HTTP 503)
     const cappedStore = new SessionStore(5000, 2);
-    cappedStore.createSession(binarySearchConceptCard);
-    cappedStore.createSession(binarySearchConceptCard);
-    expect(() => cappedStore.createSession(binarySearchConceptCard)).toThrow(/capacity/i);
+    await cappedStore.createSession(binarySearchConceptCard);
+    await cappedStore.createSession(binarySearchConceptCard);
+    await expect(cappedStore.createSession(binarySearchConceptCard)).rejects.toThrow(/capacity/i);
     cappedStore.dispose();
+  });
+
+  it('Multi-Concept Card sessions & RedisSessionStore adapter work seamlessly', async () => {
+    // Verify Two Pointers & Recursion Concept Cards
+    const cardsRes = await fetch(`${baseUrl}/api/v1/concept-cards`);
+    expect(cardsRes.status).toBe(200);
+    const cardsBody = await cardsRes.json();
+    expect(cardsBody.conceptCards.length).toBeGreaterThanOrEqual(3);
+
+    const tpRes = await fetch(`${baseUrl}/api/v1/sessions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ conceptCardId: 'two-pointers-sorted-pair' }),
+    });
+    expect(tpRes.status).toBe(201);
+    const tpData = await tpRes.json();
+    expect(tpData.conceptCard.id).toBe('two-pointers-sorted-pair');
+
+    const scenariosRes = await fetch(
+      `${baseUrl}/api/v1/evaluations/scenarios?conceptCardId=recursion-base-case`,
+    );
+    expect(scenariosRes.status).toBe(200);
+    const scenariosBody = await scenariosRes.json();
+    expect(scenariosBody.conceptCardId).toBe('recursion-base-case');
+    expect(scenariosBody.scenarios).toHaveLength(6);
+
+    // Verify RedisSessionStore adapter against a mock MinimalRedisClient
+    const kv = new Map<string, { value: string; expiresAt: number }>();
+    const fakeRedisClient = {
+      isOpen: true,
+      async get(key: string) {
+        const entry = kv.get(key);
+        if (!entry) return null;
+        if (Date.now() > entry.expiresAt) {
+          kv.delete(key);
+          return null;
+        }
+        return entry.value;
+      },
+      async set(key: string, value: string, options?: { PX?: number; NX?: boolean }) {
+        if (options?.NX && kv.has(key)) {
+          const existing = kv.get(key)!;
+          if (Date.now() <= existing.expiresAt) return null;
+        }
+        const ttl = options?.PX ?? 60_000;
+        kv.set(key, { value, expiresAt: Date.now() + ttl });
+        return 'OK';
+      },
+      async del(key: string | string[]) {
+        const keys = Array.isArray(key) ? key : [key];
+        let count = 0;
+        for (const k of keys) {
+          if (kv.delete(k)) count += 1;
+        }
+        return count;
+      },
+      async keys(pattern: string) {
+        const prefix = pattern.replace('*', '');
+        return Array.from(kv.keys()).filter((k) => k.startsWith(prefix));
+      },
+    };
+
+    const { RedisSessionStore } = await import('../src/server/sessions/sessionStore.ts');
+    const redisStore = new RedisSessionStore(fakeRedisClient, 5_000, 'test:');
+    const created = await redisStore.createSession(binarySearchConceptCard);
+    expect(await redisStore.activeCount()).toBe(1);
+
+    const loaded = await redisStore.getRawSession(created.session.id);
+    expect(loaded.session?.id).toBe(created.session.id);
+    expect(redisStore.verifyOwnership(loaded.session!, created.ownershipToken)).toBe(true);
+
+    const lockedResult = await redisStore.withSessionLock(created.session.id, async () => 'locked-ok');
+    expect(lockedResult).toBe('locked-ok');
+    await redisStore.deleteSession(created.session.id);
+    expect(await redisStore.activeCount()).toBe(0);
+    await redisStore.dispose();
+  });
+
+  it('Admin Concept Studio enforces bootstrap, auth, built-in protection, and custom card CRUD', async () => {
+    const { AdminAuthManager } = await import('../src/server/middleware/adminAuth.ts');
+    const isolatedAuth = new AdminAuthManager({ envPasscode: '' });
+    const isolatedStore = new SessionStore(5_000);
+    const { app: adminApp } = createBackendApp({
+      store: isolatedStore,
+      evaluator: createDeterministicEvaluator(),
+      adminAuth: isolatedAuth,
+      enableRateLimit: false,
+    });
+    const adminServer = await new Promise<Server>((resolve) => {
+      const s = adminApp.listen(0, '127.0.0.1', () => resolve(s));
+    });
+
+    try {
+      const addr = adminServer.address();
+      assert(addr && typeof addr === 'object');
+      const adminUrl = `http://127.0.0.1:${addr.port}`;
+
+      // Unauthenticated request rejected with 403
+      const blocked = await fetch(`${adminUrl}/api/v1/admin/concept-cards`);
+      expect(blocked.status).toBe(403);
+
+      // First-run bootstrap claims passcode cleanly
+      const bootRes = await fetch(`${adminUrl}/api/v1/admin/bootstrap`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ passcode: 'instructor-secret-99' }),
+      });
+      expect(bootRes.status).toBe(201);
+      const { adminToken } = await bootRes.json();
+      expect(typeof adminToken).toBe('string');
+
+      // Second bootstrap rejected
+      const secondBoot = await fetch(`${adminUrl}/api/v1/admin/bootstrap`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ passcode: 'another-passcode' }),
+      });
+      expect(secondBoot.status).toBe(409);
+
+      // Wrong login rejected with 403
+      const badLogin = await fetch(`${adminUrl}/api/v1/admin/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ passcode: 'wrong-passcode' }),
+      });
+      expect(badLogin.status).toBe(403);
+
+      // Overwriting built-in card rejected with 409
+      const overwriteBuiltIn = await fetch(`${adminUrl}/api/v1/admin/concept-cards`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          id: 'binary-search-fundamentals',
+          title: 'Hacked Card',
+          topic: 'Algorithms',
+          learningObjective: 'Trying to overwrite a built-in challenge card.',
+          whatItIs: 'Attempted overwrite of built-in concept card.',
+          whyRequired: 'Sorted order is required for binary search.',
+          rangeReduction: 'Update low = mid + 1 or high = mid - 1.',
+          termination: 'Stop when low > high.',
+          timeComplexity: 'O(log n)',
+          practicePrompt: 'Trace binary search on a sorted array.',
+          questionFocus: 'Checkpoints focus.',
+          checkpoints: [
+            { id: 'c1', label: 'Checkpoint One', description: 'First checkpoint description' },
+            { id: 'c2', label: 'Checkpoint Two', description: 'Second checkpoint description' },
+          ],
+          hint1Guidance: 'Check the first middle index.',
+          hint2Guidance: 'Check the loop termination rule.',
+          solutionAnswer: 'Index 4.',
+          solutionExplanation: 'Binary search halves the interval each step.',
+        }),
+      });
+      expect(overwriteBuiltIn.status).toBe(409);
+
+      // Creating and deleting custom card succeeds
+      const createCustom = await fetch(`${adminUrl}/api/v1/admin/concept-cards`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          id: 'custom-sliding-window',
+          title: 'Sliding Window Basics',
+          topic: 'Algorithms',
+          learningObjective: 'Reuse overlapping sums when sliding a fixed k-length subarray window.',
+          whatItIs: 'Sliding window maintains running aggregates across contiguous ranges.',
+          whyRequired: 'Adjacent windows share k - 1 overlapping elements.',
+          rangeReduction: 'Subtract outgoing nums[i - k] and add incoming nums[i].',
+          termination: 'Stop after right boundary reaches array end.',
+          timeComplexity: 'O(n)',
+          practicePrompt: 'Trace sliding window sum of size 3 over [3, 1, 5, 2, 8].',
+          questionFocus: 'Overlap reuse and O(1) slide update.',
+          checkpoints: [
+            { id: 'c1', label: 'Window Overlap Reuse', description: 'Reuses overlapping elements.' },
+            { id: 'c2', label: 'Constant Slide Update', description: 'Subtracts left, adds right.' },
+          ],
+          hint1Guidance: 'Compare two adjacent 3-element windows.',
+          hint2Guidance: 'Notice which elements stay unchanged between steps.',
+          solutionAnswer: 'Running sum updates in O(1) per shift.',
+          solutionExplanation: 'Only one item enters and one leaves each window.',
+        }),
+      });
+      expect(createCustom.status).toBe(201);
+
+      const deleteCustom = await fetch(`${adminUrl}/api/v1/admin/concept-cards/custom-sliding-window`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(deleteCustom.status).toBe(200);
+    } finally {
+      isolatedStore.dispose();
+      await new Promise<void>((resolve) => adminServer.close(() => resolve()));
+    }
+  });
+
+  it('Open Coding & Q&A (/ask) answers arbitrary coding problems and unlimited questions even after solution reveal', async () => {
+    const { session, sessionToken } = await startSession();
+
+    const q1 = await fetch(`${baseUrl}/api/v1/sessions/${session.id}/ask`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${sessionToken}`,
+      },
+      body: JSON.stringify({
+        question: 'Write Python binary search in a rotated sorted array with duplicates',
+      }),
+    });
+    expect(q1.status).toBe(200);
+    const d1 = await q1.json();
+    expect(d1.session.turnCount).toBe(0);
+    const lastMsg = d1.session.messages[d1.session.messages.length - 1];
+    expect(lastMsg.kind).toBe('direct_answer');
+    expect(lastMsg.codeAnswer.code).toContain('function solve');
+
+    // Reveal solution, then ask another general coding question (must still answer!)
+    await fetch(`${baseUrl}/api/v1/sessions/${session.id}/show-solution`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${sessionToken}` },
+    });
+
+    const q2 = await fetch(`${baseUrl}/api/v1/sessions/${session.id}/ask`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${sessionToken}`,
+      },
+      body: JSON.stringify({
+        question: 'Solve Knapsack DP in C++ and explain how state transitions work',
+      }),
+    });
+    expect(q2.status).toBe(200);
+    const d2 = await q2.json();
+    expect(d2.session.messages[d2.session.messages.length - 1].kind).toBe('direct_answer');
   });
 });

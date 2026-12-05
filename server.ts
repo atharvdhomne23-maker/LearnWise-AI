@@ -5,13 +5,15 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createBackendApp } from './src/server/app.ts';
 import { getServerConfig } from './src/server/config/env.ts';
+import { createConfiguredSessionStore } from './src/server/sessions/sessionStore.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 async function startServer() {
   const config = getServerConfig();
-  const { app } = createBackendApp();
+  const store = await createConfiguredSessionStore(config);
+  const { app } = createBackendApp({ store });
 
   if (config.nodeEnv !== 'production') {
     const { createServer: createViteServer } = await import('vite');
@@ -31,7 +33,9 @@ async function startServer() {
   }
 
   app.listen(config.port, '0.0.0.0', () => {
-    console.log(`LearnWise AI server listening on http://0.0.0.0:${config.port}`);
+    console.log(
+      `LearnWise AI server listening on http://0.0.0.0:${config.port} (sessionStore=${store.backendName})`,
+    );
   });
 }
 

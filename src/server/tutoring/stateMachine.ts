@@ -2,6 +2,7 @@ import type {
   AiEvaluationOutput,
   ConceptCard,
   ConversationEntry,
+  OpenQuestionOutput,
   SessionStatus,
   TutoringSession,
 } from '../types/tutoring.ts';
@@ -173,7 +174,7 @@ export function applyAttemptTransition(
     nextStatus === 'COMPLETED' || nextStatus === 'EXHAUSTED'
       ? ''
       : aiEval.socratic_question.trim() ||
-        'What happens to the search bounds after you compare the middle element to the target?';
+        `What precondition or update rule explains the next step for ${conceptCard.title}?`;
 
   const tutorFeedbackParts = [aiEval.feedback.trim()];
   if (sanitizedSocraticQuestion) {
@@ -280,6 +281,51 @@ export function applyShowSolutionTransition(
     solutionRevealed: true,
     lastProgressNote: 'Complete solution revealed by learner request; tutoring run ended.',
     messages: [...session.messages, solutionEntry],
+    updatedAt: Date.now(),
+  };
+}
+
+export function applyOpenQuestionTransition(
+  session: TutoringSession,
+  question: string,
+  output: OpenQuestionOutput,
+): TutoringSession {
+  const now = new Date().toISOString();
+  const learnerEntry: ConversationEntry = {
+    id: crypto.randomUUID(),
+    role: 'learner',
+    kind: 'open_question',
+    content: question,
+    turnNumber: session.turnCount,
+    timestamp: now,
+  };
+
+  const cleanCode = output.code && output.code.trim() ? output.code.trim() : null;
+  const tutorEntry: ConversationEntry = {
+    id: crypto.randomUUID(),
+    role: 'tutor',
+    kind: 'direct_answer',
+    content: output.answer.trim(),
+    turnNumber: session.turnCount,
+    timestamp: now,
+    codeAnswer: cleanCode
+      ? {
+          language: output.language || 'code',
+          code: cleanCode,
+          complexity: output.complexity || '',
+        }
+      : output.complexity
+        ? {
+            language: output.language || 'text',
+            code: '',
+            complexity: output.complexity,
+          }
+        : null,
+  };
+
+  return {
+    ...session,
+    messages: [...session.messages, learnerEntry, tutorEntry],
     updatedAt: Date.now(),
   };
 }
