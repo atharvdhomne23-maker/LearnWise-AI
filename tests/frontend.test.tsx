@@ -16,6 +16,23 @@ const publicCards = [
 ];
 
 function createMockFetch() {
+  let openState: {
+    problemPrompt: string;
+    hintsDelivered: 0 | 1 | 2;
+    maxHints: 2;
+    answerUnlocked: boolean;
+  } | null = null;
+  let openMessages: Array<Record<string, unknown>> = [
+    {
+      id: 'm1',
+      role: 'tutor',
+      kind: 'feedback',
+      content: 'Study Binary Search and share your reasoning.',
+      turnNumber: 0,
+      timestamp: new Date().toISOString(),
+    },
+  ];
+
   return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input.toString();
     const method = init?.method ?? 'GET';
@@ -159,6 +176,86 @@ function createMockFetch() {
     }
 
     if (url.includes('/ask') && method === 'POST') {
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      const questionText = String(body.question ?? '');
+      const action = String(body.action ?? 'auto');
+
+      openMessages = [
+        ...openMessages,
+        {
+          id: `q-${openMessages.length}`,
+          role: 'learner',
+          kind: 'open_question',
+          content: questionText,
+          turnNumber: 0,
+          timestamp: new Date().toISOString(),
+        },
+      ];
+
+      if (!openState || action === 'new_question' || (action === 'auto' && openState.answerUnlocked)) {
+        openState = {
+          problemPrompt: questionText,
+          hintsDelivered: 1,
+          maxHints: 2,
+          answerUnlocked: false,
+        };
+        openMessages.push({
+          id: `h1-${openMessages.length}`,
+          role: 'tutor',
+          kind: 'open_hint',
+          content: 'Hint 1 Logic Intuition: Think about which half remains sorted at mid.',
+          turnNumber: 0,
+          timestamp: new Date().toISOString(),
+          openHintMeta: {
+            hintNumber: 1,
+            totalHints: 2,
+            guidingQuestion: 'How do you test whether the left half is sorted?',
+            focusConcept: 'Sorted Half Invariant',
+          },
+          codeAnswer: null,
+        });
+      } else if (openState.hintsDelivered < 2) {
+        openState = {
+          ...openState,
+          hintsDelivered: 2,
+          answerUnlocked: false,
+        };
+        openMessages.push({
+          id: `h2-${openMessages.length}`,
+          role: 'tutor',
+          kind: 'open_hint',
+          content: 'Hint 2 Boundary Step: Check if target falls inside the sorted half bounds.',
+          turnNumber: 0,
+          timestamp: new Date().toISOString(),
+          openHintMeta: {
+            hintNumber: 2,
+            totalHints: 2,
+            guidingQuestion: 'When do you move low = mid + 1 vs high = mid - 1?',
+            focusConcept: 'Interval Narrowing',
+          },
+          codeAnswer: null,
+        });
+      } else {
+        openState = {
+          ...openState,
+          hintsDelivered: 2,
+          answerUnlocked: true,
+        };
+        openMessages.push({
+          id: `ans-${openMessages.length}`,
+          role: 'tutor',
+          kind: 'direct_answer',
+          content: 'Check which half is sorted on every step and narrow bounds accordingly.',
+          turnNumber: 0,
+          timestamp: new Date().toISOString(),
+          codeAnswer: {
+            language: 'python',
+            code: 'def search_rotated(nums, target):\n    return 0',
+            complexity: 'Time: O(log n), Space: O(1)',
+          },
+        });
+      }
+
       return new Response(
         JSON.stringify({
           replayed: false,
@@ -179,38 +276,9 @@ function createMockFetch() {
             misconceptions: [],
             lastProgressNote: 'Ready for your initial attempt.',
             solutionRevealed: false,
+            openQuestionState: openState,
             completeSolution: null,
-            messages: [
-              {
-                id: 'm1',
-                role: 'tutor',
-                kind: 'feedback',
-                content: 'Study Binary Search and share your reasoning.',
-                turnNumber: 0,
-                timestamp: new Date().toISOString(),
-              },
-              {
-                id: 'm-ask-q',
-                role: 'learner',
-                kind: 'open_question',
-                content: 'Solve rotated sorted array in Python',
-                turnNumber: 0,
-                timestamp: new Date().toISOString(),
-              },
-              {
-                id: 'm-ask-a',
-                role: 'tutor',
-                kind: 'direct_answer',
-                content: 'Check which half is sorted on every step and narrow bounds accordingly.',
-                turnNumber: 0,
-                timestamp: new Date().toISOString(),
-                codeAnswer: {
-                  language: 'python',
-                  code: 'def search_rotated(nums, target):\n    return 0',
-                  complexity: 'Time: O(log n), Space: O(1)',
-                },
-              },
-            ],
+            messages: openMessages,
             expiresAt: new Date(Date.now() + 60_000).toISOString(),
           },
         }),
@@ -373,15 +441,35 @@ describe('LearnWise AI Frontend UI & Sandbox Tests', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Code Study' }));
     expect(screen.getByRole('button', { name: /Run Tests in Sandbox/i })).toBeInTheDocument();
 
-    // Ask any coding problem directly inside Binary Search Open Code & Q&A mode
-    fireEvent.change(screen.getByLabelText(/Ask any coding problem, code solution, or question/i), {
+    // Ask coding problem -> receives Hint 1, then Hint 2, then unlocks Full Code Answer
+    const openAskTextarea = screen.getByLabelText(
+      /Ask any coding problem, code solution, or question/i,
+    );
+    expect(openAskTextarea).toHaveAttribute('rows', '6');
+    fireEvent.change(openAskTextarea, {
       target: { value: 'Solve rotated sorted array in Python' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Get Direct Answer' }));
+    fireEvent.click(screen.getByRole('button', { name: /Ask Question \(Get Hint 1\)/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Hint 1 Logic Intuition/i)).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/def search_rotated/i)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Get Hint 2 of 2' }));
+    await waitFor(() => {
+      expect(screen.getByText(/Hint 2 Boundary Step/i)).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/def search_rotated/i)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Unlock Full Answer & Code/i }));
     await waitFor(() => {
       expect(screen.getByText(/Check which half is sorted/i)).toBeInTheDocument();
       expect(screen.getByText(/def search_rotated/i)).toBeInTheDocument();
     });
+
+    // Verify Study Hub topic track includes direct Any Coding Question Solver shortcut
+    const anyCodingBtn = screen.getByRole('button', { name: /Any Coding Question Solver/i });
+    expect(anyCodingBtn).toBeInTheDocument();
 
     // Open Clarify Concept mode without losing turn
     fireEvent.click(screen.getByRole('button', { name: 'Clarify Concept' }));
@@ -407,6 +495,25 @@ describe('LearnWise AI Frontend UI & Sandbox Tests', () => {
   it('opens interactive Learning OS and Tech (Scenarios + Concept Studio) pages cleanly', async () => {
     vi.stubGlobal('fetch', createMockFetch());
     render(<App />);
+
+    // Open Code Lab workspace and complete 2 hints before unlocking full answer
+    fireEvent.click(screen.getByRole('button', { name: 'Code Lab' }));
+    expect(screen.getByText(/Code Lab — Any Coding Problem Solver/i)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/Your coding problem or question/i), {
+      target: { value: 'Solve Dijkstra shortest path in Python' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Ask Question \(Get Hint 1\)/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Hint 1 Logic Intuition/i)).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Get Hint 2 of 2' }));
+    await waitFor(() => {
+      expect(screen.getByText(/Hint 2 Boundary Step/i)).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Unlock Full Answer & Code/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Check which half is sorted/i)).toBeInTheDocument();
+    });
 
     // Open Learning OS
     fireEvent.click(screen.getAllByRole('button', { name: 'Learning OS' })[0]);

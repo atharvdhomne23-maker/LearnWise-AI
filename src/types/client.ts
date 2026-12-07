@@ -66,6 +66,15 @@ export interface CompleteSolution {
   complexityNote: string;
 }
 
+export type OpenAskAction = 'auto' | 'new_question' | 'next_hint' | 'unlock_answer';
+
+export interface OpenQuestionState {
+  problemPrompt: string;
+  hintsDelivered: 0 | 1 | 2;
+  maxHints: 2;
+  answerUnlocked: boolean;
+}
+
 export interface ConversationEntry {
   id: string;
   role: 'learner' | 'tutor' | 'system';
@@ -77,10 +86,17 @@ export interface ConversationEntry {
     | 'solution'
     | 'summary'
     | 'open_question'
+    | 'open_hint'
     | 'direct_answer';
   content: string;
   turnNumber: number;
   timestamp: string;
+  openHintMeta?: {
+    hintNumber: 1 | 2;
+    totalHints: 2;
+    guidingQuestion: string;
+    focusConcept: string;
+  } | null;
   codeAnswer?: {
     language: string;
     code: string;
@@ -115,6 +131,7 @@ export interface PublicSessionView {
   misconceptions: string[];
   lastProgressNote: string;
   solutionRevealed: boolean;
+  openQuestionState?: OpenQuestionState | null;
   completeSolution: CompleteSolution | null;
   messages: ConversationEntry[];
   expiresAt: string;

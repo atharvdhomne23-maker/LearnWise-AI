@@ -1,5 +1,6 @@
 import type {
   EvaluationScenario,
+  OpenAskAction,
   PublicConceptCard,
   PublicSessionView,
   SessionSummary,
@@ -157,6 +158,7 @@ export async function askOpenQuestion(
   sessionId: string,
   sessionToken: string,
   question: string,
+  action: OpenAskAction = 'auto',
 ): Promise<{ session: PublicSessionView; replayed: boolean }> {
   const requestId =
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -169,7 +171,7 @@ export async function askOpenQuestion(
       'Content-Type': 'application/json',
       Authorization: `Bearer ${sessionToken}`,
     },
-    body: JSON.stringify({ question, requestId }),
+    body: JSON.stringify({ question, action, requestId }),
   });
   return parseJsonResponse(res);
 }

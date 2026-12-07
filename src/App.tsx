@@ -1,6 +1,7 @@
 import { AlertCircle } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { AnalyticsHistoryPage } from './components/AnalyticsHistoryPage';
+import { CodeLabWorkspace } from './components/CodeLabWorkspace';
 import { LandingPage } from './components/LandingPage';
 import { LearningOsPage } from './components/LearningOsPage';
 import { LearningWorkspace } from './components/LearningWorkspace';
@@ -18,6 +19,7 @@ import {
   submitTutoringAttempt,
 } from './services/apiClient';
 import type {
+  OpenAskAction,
   PublicConceptCard,
   PublicSessionView,
   SessionHistoryEntry,
@@ -180,16 +182,46 @@ function AppShell() {
     }
   };
 
-  const handleAskOpenQuestion = async (question: string) => {
-    if (!session || !sessionToken || !conceptCard) return;
+  const handleAskOpenQuestion = async (question: string, action: OpenAskAction = 'auto') => {
     setIsSubmitting(true);
     setErrorMessage(null);
     try {
-      const res = await askOpenQuestion(session.id, sessionToken, question);
+      let targetSession = session;
+      let targetToken = sessionToken;
+      let targetCard = conceptCard;
+
+      if (!targetSession || !targetToken || !targetCard) {
+        const created = await createTutoringSession(selectedCardId);
+        targetSession = created.session;
+        targetToken = created.sessionToken;
+        targetCard = created.conceptCard;
+        setSession(targetSession);
+        setSessionToken(targetToken);
+        setConceptCard(targetCard);
+        setSummary(null);
+      }
+
+      const res = await askOpenQuestion(targetSession.id, targetToken, question, action);
       setSession(res.session);
-      upsertHistoryEntry(res.session, conceptCard, 'study-hub');
+      upsertHistoryEntry(res.session, targetCard, 'study-hub');
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Failed to answer your question.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleResetCodeLabSession = async () => {
+    setIsSubmitting(true);
+    setErrorMessage(null);
+    try {
+      const created = await createTutoringSession(selectedCardId);
+      setSession(created.session);
+      setSessionToken(created.sessionToken);
+      setConceptCard(created.conceptCard);
+      setSummary(null);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Unable to start a fresh thread.');
     } finally {
       setIsSubmitting(false);
     }
@@ -347,12 +379,22 @@ function AppShell() {
               errorMessage={errorMessage}
               onDismissError={() => setErrorMessage(null)}
               onSelectTopic={(cardId) => void startFreshSession('notes', cardId, 'study-hub')}
+              onOpenAnyCodingSolver={() => setCurrentPage('code-lab')}
               onSubmitAttempt={handleSubmitAttempt}
               onSubmitClarification={handleSubmitClarification}
               onAskOpenQuestion={handleAskOpenQuestion}
               onShowSolution={handleShowSolution}
               onRestart={handleRestart}
               onViewSummary={handleViewSummary}
+            />
+          )}
+
+          {currentPage === 'code-lab' && (
+            <CodeLabWorkspace
+              session={session}
+              isSubmitting={isSubmitting}
+              onAskCodingQuestion={handleAskOpenQuestion}
+              onResetSession={handleResetCodeLabSession}
             />
           )}
 

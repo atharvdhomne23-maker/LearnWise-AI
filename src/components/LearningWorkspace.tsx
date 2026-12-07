@@ -9,17 +9,24 @@ import {
   Eye,
   HelpCircle,
   Lightbulb,
+  Lock,
   MessageSquare,
   RotateCcw,
   Send,
   ShieldAlert,
   Sparkles,
+  Unlock,
   XCircle,
 } from 'lucide-react';
 import { type FormEvent, useEffect, useState } from 'react';
 import { z } from 'zod';
 import { useUiTheme } from '../context/UiThemeContext';
-import type { PublicConceptCard, PublicSessionView, SessionStatus } from '../types/client';
+import type {
+  OpenAskAction,
+  PublicConceptCard,
+  PublicSessionView,
+  SessionStatus,
+} from '../types/client';
 import { ConceptSandboxRunner } from './ConceptSandboxRunner';
 import { ConceptVisualizer } from './ConceptVisualizer';
 import { CheckpointVerticalBars, TurnCapsuleStrip } from './TactileVisuals';
@@ -58,9 +65,10 @@ interface LearningWorkspaceProps {
   errorMessage: string | null;
   onDismissError: () => void;
   onSelectTopic?: (cardId: string) => void;
+  onOpenAnyCodingSolver?: () => void;
   onSubmitAttempt: (text: string) => Promise<void>;
   onSubmitClarification: (question: string) => Promise<void>;
-  onAskOpenQuestion?: (question: string) => Promise<void>;
+  onAskOpenQuestion?: (question: string, action?: OpenAskAction) => Promise<void>;
   onShowSolution: () => Promise<void>;
   onRestart: () => Promise<void>;
   onViewSummary: () => Promise<void>;
@@ -133,6 +141,7 @@ export function LearningWorkspace({
   errorMessage,
   onDismissError,
   onSelectTopic,
+  onOpenAnyCodingSolver,
   onSubmitAttempt,
   onSubmitClarification,
   onAskOpenQuestion,
@@ -162,6 +171,10 @@ export function LearningWorkspace({
     setValidationError(null);
     setClarifyMode(false);
   }, [conceptCard.id]);
+
+  const openState = session.openQuestionState ?? null;
+  const openHintsDelivered = openState?.hintsDelivered ?? 0;
+  const openAnswerUnlocked = Boolean(openState?.answerUnlocked);
 
   const isTerminal =
     session.status === 'COMPLETED' ||
@@ -225,7 +238,7 @@ export function LearningWorkspace({
     setClarifyMode(false);
   };
 
-  const handleOpenAskSubmit = async (e: FormEvent) => {
+  const handleOpenAskSubmit = async (e: FormEvent, overrideAction?: OpenAskAction) => {
     e.preventDefault();
     if (!onAskOpenQuestion) return;
     setValidationError(null);
@@ -237,7 +250,15 @@ export function LearningWorkspace({
       return;
     }
 
-    await onAskOpenQuestion(parsed.data);
+    const action: OpenAskAction =
+      overrideAction ??
+      (!openState || openAnswerUnlocked
+        ? 'new_question'
+        : openHintsDelivered === 1
+          ? 'next_hint'
+          : 'unlock_answer');
+
+    await onAskOpenQuestion(parsed.data, action);
     setOpenQuestionInput('');
   };
 
@@ -288,6 +309,21 @@ export function LearningWorkspace({
                 </button>
               );
             })}
+            {onOpenAnyCodingSolver && (
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={onOpenAnyCodingSolver}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  isDark
+                    ? 'border-violet-400/30 bg-violet-500/15 text-violet-200 hover:bg-violet-500/25'
+                    : 'border-violet-200 bg-violet-50 text-violet-800 hover:bg-violet-100'
+                }`}
+              >
+                <Code2 className="h-3.5 w-3.5" />
+                <span>Any Coding Question Solver</span>
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -646,7 +682,11 @@ export function LearningWorkspace({
                   }`}
                 >
                   {isBinarySearch && tutorMode === 'open-qa'
-                    ? 'Unlimited Q&A · Any Code'
+                    ? !openState
+                      ? '2-Hint Logic Builder · 0/2 Hints'
+                      : openAnswerUnlocked
+                        ? '2/2 Hints Given · Answer Unlocked'
+                        : `2-Hint Logic Builder · ${openHintsDelivered}/2 Hints`
                     : `Turn ${Math.min(session.turnCount + (isTerminal ? 0 : 1), session.maxTurns)} of ${session.maxTurns}`}
                 </span>
               </div>
@@ -711,7 +751,7 @@ export function LearningWorkspace({
                 }`}
               >
                 {isBinarySearch && tutorMode === 'open-qa'
-                  ? 'Ask any coding problem, request code in any language, debug snippets, or ask anything at all for a direct complete answer.'
+                  ? 'Ask any coding problem or question. You get two logic-building hints first before unlocking the complete code and answer.'
                   : conceptCard.practiceProblem.prompt}
               </p>
             </div>
@@ -770,6 +810,27 @@ export function LearningWorkspace({
                         isLearner ? 'rounded-br-sm' : 'rounded-bl-sm'
                       } ${bubbleStyle}`}
                     >
+                      {msg.kind === 'open_hint' && msg.openHintMeta && (
+                        <div className="mb-2 flex flex-wrap items-center gap-2">
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                              isDark
+                                ? 'bg-amber-400/20 text-amber-200'
+                                : 'bg-amber-200 text-amber-950'
+                            }`}
+                          >
+                            <Lightbulb className="h-3 w-3" />
+                            <span>
+                              Hint {msg.openHintMeta.hintNumber} of {msg.openHintMeta.totalHints} ·{' '}
+                              {msg.openHintMeta.focusConcept}
+                            </span>
+                          </span>
+                          <span className="inline-flex items-center gap-1 text-[10px] font-semibold opacity-80">
+                            <Lock className="h-3 w-3" />
+                            <span>Logic Building (No Answer Yet)</span>
+                          </span>
+                        </div>
+                      )}
                       {msg.kind === 'direct_answer' && (
                         <div className="mb-1.5 inline-flex items-center gap-1 rounded-md bg-violet-600/15 px-2 py-0.5 text-[10px] font-bold text-violet-700 dark:text-violet-300">
                           <Code2 className="h-3 w-3" />
@@ -777,6 +838,19 @@ export function LearningWorkspace({
                         </div>
                       )}
                       <p className="whitespace-pre-line">{msg.content}</p>
+
+                      {msg.kind === 'open_hint' && msg.openHintMeta?.guidingQuestion && (
+                        <div
+                          className={`mt-2.5 rounded-xl border px-3 py-2 text-xs ${
+                            isDark
+                              ? 'border-amber-400/25 bg-[#0D0C17]/60 text-amber-100'
+                              : 'border-amber-300/70 bg-amber-50/90 text-stone-900'
+                          }`}
+                        >
+                          <span className="font-bold">Logic Check: </span>
+                          <span>{msg.openHintMeta.guidingQuestion}</span>
+                        </div>
+                      )}
 
                       {msg.codeAnswer && msg.codeAnswer.code && (
                         <div className="mt-3 overflow-hidden rounded-xl border border-stone-800 bg-[#0D0C17] text-slate-100">
@@ -975,6 +1049,32 @@ export function LearningWorkspace({
                   )}
 
                   <form onSubmit={(e) => void handleOpenAskSubmit(e)} className="space-y-3">
+                    <div
+                      className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[11px] font-semibold ${
+                        isDark
+                          ? 'border-white/10 bg-white/[0.03] text-slate-300'
+                          : 'border-stone-200 bg-stone-50 text-stone-700'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        {openAnswerUnlocked ? (
+                          <Unlock className="h-3.5 w-3.5 text-emerald-500" />
+                        ) : (
+                          <Lock className="h-3.5 w-3.5 text-amber-500" />
+                        )}
+                        <span>
+                          {!openState
+                            ? 'Logic Builder: Ask your coding question to get Hint 1 of 2 first'
+                            : openAnswerUnlocked
+                              ? '2 of 2 hints completed · Full Answer & Code unlocked'
+                              : openHintsDelivered === 1
+                                ? 'Hint 1 of 2 delivered · Share your logic or get Hint 2 before answer'
+                                : 'Hint 2 of 2 delivered · Submit your logic or unlock full answer'}
+                        </span>
+                      </span>
+                      <span className="font-mono">{openHintsDelivered} / 2 hints</span>
+                    </div>
+
                     <div className="flex items-center justify-between gap-2">
                       <label
                         htmlFor="open-ask-input"
@@ -1006,11 +1106,17 @@ export function LearningWorkspace({
 
                     <textarea
                       id="open-ask-input"
-                      rows={3}
+                      rows={6}
                       value={openQuestionInput}
                       onChange={(e) => setOpenQuestionInput(e.target.value)}
-                      placeholder="Ask for any code answer (Python, C++, Java, JS/TS), paste a coding problem, or ask any question..."
-                      className={`w-full rounded-xl border px-3.5 py-2.5 text-sm focus:outline-none ${
+                      placeholder={
+                        !openState || openAnswerUnlocked
+                          ? 'Ask for any code answer (Python, C++, Java, JS/TS), paste a coding problem, or ask any question...'
+                          : openHintsDelivered === 1
+                            ? 'Write your approach/logic to test it (or click "Get Hint 2 of 2")...'
+                            : 'Write your final logic attempt or click "Unlock Full Answer & Code"...'
+                      }
+                      className={`min-h-[168px] w-full resize-y rounded-xl border px-4 py-3.5 text-sm leading-relaxed focus:outline-none ${
                         isDark
                           ? 'border-white/15 bg-[#0D0C17] text-white placeholder:text-slate-500 focus:border-violet-500'
                           : 'border-stone-300 bg-white text-stone-950 placeholder:text-stone-400 focus:border-stone-900'
@@ -1019,6 +1125,40 @@ export function LearningWorkspace({
 
                     <div className="flex flex-wrap items-center justify-between gap-2.5">
                       <div className="flex flex-wrap items-center gap-2">
+                        {openState && !openAnswerUnlocked && openHintsDelivered === 1 && (
+                          <button
+                            type="button"
+                            disabled={isSubmitting}
+                            onClick={() =>
+                              void onAskOpenQuestion(
+                                'Please give me Hint 2 to help me build the step logic.',
+                                'next_hint',
+                              )
+                            }
+                            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold disabled:opacity-40 whitespace-nowrap ${secondaryBtn}`}
+                          >
+                            <Lightbulb className="h-3.5 w-3.5 text-amber-500" />
+                            <span>Get Hint 2 of 2</span>
+                          </button>
+                        )}
+
+                        {openState && !openAnswerUnlocked && openHintsDelivered === 2 && (
+                          <button
+                            type="button"
+                            disabled={isSubmitting}
+                            onClick={() =>
+                              void onAskOpenQuestion(
+                                'I reviewed both hints. Unlock the full answer and code now.',
+                                'unlock_answer',
+                              )
+                            }
+                            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold disabled:opacity-40 whitespace-nowrap ${secondaryBtn}`}
+                          >
+                            <Unlock className="h-3.5 w-3.5 text-emerald-500" />
+                            <span>Unlock Full Answer &amp; Code</span>
+                          </button>
+                        )}
+
                         {!isTerminal && (
                           <>
                             <button
@@ -1056,7 +1196,17 @@ export function LearningWorkspace({
                         className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors disabled:opacity-50 whitespace-nowrap ${primaryBtn}`}
                       >
                         <Send className="h-3.5 w-3.5" />
-                        <span>{isSubmitting ? 'Solving...' : 'Get Direct Answer'}</span>
+                        <span>
+                          {isSubmitting
+                            ? openHintsDelivered === 2 && !openAnswerUnlocked
+                              ? 'Generating Answer...'
+                              : 'Thinking...'
+                            : !openState || openAnswerUnlocked
+                              ? 'Ask Question (Get Hint 1)'
+                              : openHintsDelivered === 1
+                                ? 'Check Logic & Get Hint 2'
+                                : 'Submit Logic & Unlock Answer'}
+                        </span>
                       </button>
                     </div>
                   </form>

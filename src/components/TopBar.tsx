@@ -1,6 +1,7 @@
 import {
   BarChart3,
   BookOpen,
+  Code2,
   Cpu,
   FlaskConical,
   Home,
@@ -11,7 +12,7 @@ import {
 import { useState } from 'react';
 import { useUiTheme } from '../context/UiThemeContext';
 
-export type AppPage = 'overview' | 'study-hub' | 'learning-os' | 'analytics' | 'tech';
+export type AppPage = 'overview' | 'study-hub' | 'code-lab' | 'learning-os' | 'analytics' | 'tech';
 
 interface TopBarProps {
   currentPage: AppPage;
@@ -32,6 +33,7 @@ export function TopBar({
   const navItems: Array<{ id: AppPage; label: string }> = [
     { id: 'overview', label: 'Overview' },
     { id: 'study-hub', label: 'Study Hub' },
+    { id: 'code-lab', label: 'Code Lab' },
     { id: 'learning-os', label: 'Learning OS' },
     { id: 'analytics', label: 'Analytics' },
     { id: 'tech', label: 'Tech' },
@@ -186,6 +188,7 @@ export function SidebarRail({
   }> = [
     { id: 'overview', label: 'Overview', Icon: Home },
     { id: 'study-hub', label: 'Study Hub', Icon: BookOpen },
+    { id: 'code-lab', label: 'Code Lab', Icon: Code2 },
     { id: 'learning-os', label: 'Learning OS', Icon: Cpu },
     { id: 'analytics', label: 'Analytics', Icon: BarChart3 },
     { id: 'tech', label: 'Tech Lab', Icon: FlaskConical },

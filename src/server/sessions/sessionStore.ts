@@ -91,6 +91,7 @@ function buildInitialSession(conceptCard: ConceptCard, ttlMs: number): {
     misconceptions: [],
     lastProgressNote: 'Ready for your initial reasoning attempt.',
     solutionRevealed: false,
+    openQuestionState: null,
     messages: [
       {
         id: crypto.randomUUID(),
@@ -462,6 +463,7 @@ export function toPublicSessionView(
     misconceptions: session.misconceptions,
     lastProgressNote: session.lastProgressNote,
     solutionRevealed: session.solutionRevealed,
+    openQuestionState: session.openQuestionState ?? null,
     completeSolution: canExposeSolution ? conceptCard.completeSolution : null,
     messages: session.messages,
     expiresAt: new Date(session.expiresAt).toISOString(),

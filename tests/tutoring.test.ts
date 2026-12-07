@@ -138,6 +138,26 @@ function createDeterministicEvaluator(): TutoringAiEvaluator {
       };
     },
 
+    async answerOpenQuestionHint(
+      _conceptCard,
+      _session,
+      problemPrompt,
+      hintNumber,
+      learnerNote,
+    ) {
+      return {
+        hint:
+          hintNumber === 1
+            ? `Hint 1 Intuition for "${problemPrompt.slice(0, 40)}": Identify the sorted half or core invariant first.`
+            : `Hint 2 Logic Step (${learnerNote ?? 'next step'}): Narrow low/high boundaries past mid and handle edge bounds cleanly.`,
+        guiding_question:
+          hintNumber === 1
+            ? 'Which invariant lets you discard half the search space?'
+            : 'How do your pointers update when mid does not match?',
+        focus_concept: hintNumber === 1 ? 'Binary Invariant' : 'Boundary Update Rule',
+      };
+    },
+
     async answerOpenQuestion(_conceptCard, _session, question) {
       return {
         answer: `Direct solution for: ${question}`,
@@ -814,9 +834,10 @@ describe('LearnWise AI Backend Integration & Six Official Evaluation Scenarios',
     }
   });
 
-  it('Open Coding & Q&A (/ask) answers arbitrary coding problems and unlimited questions even after solution reveal', async () => {
+  it('Open Coding & Q&A (/ask) requires 2 logic-building hints before unlocking full code/answer', async () => {
     const { session, sessionToken } = await startSession();
 
+    // Step 1: First question -> must return Hint 1 ONLY (no code/answer)
     const q1 = await fetch(`${baseUrl}/api/v1/sessions/${session.id}/ask`, {
       method: 'POST',
       headers: {
@@ -830,17 +851,60 @@ describe('LearnWise AI Backend Integration & Six Official Evaluation Scenarios',
     expect(q1.status).toBe(200);
     const d1 = await q1.json();
     expect(d1.session.turnCount).toBe(0);
-    const lastMsg = d1.session.messages[d1.session.messages.length - 1];
-    expect(lastMsg.kind).toBe('direct_answer');
-    expect(lastMsg.codeAnswer.code).toContain('function solve');
+    expect(d1.session.openQuestionState.hintsDelivered).toBe(1);
+    expect(d1.session.openQuestionState.answerUnlocked).toBe(false);
+    const msg1 = d1.session.messages[d1.session.messages.length - 1];
+    expect(msg1.kind).toBe('open_hint');
+    expect(msg1.openHintMeta.hintNumber).toBe(1);
+    expect(msg1.codeAnswer).toBeNull();
 
-    // Reveal solution, then ask another general coding question (must still answer!)
+    // Step 2: Even if client tries action: "unlock_answer" early, server enforces Hint 2 first!
+    const q2 = await fetch(`${baseUrl}/api/v1/sessions/${session.id}/ask`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${sessionToken}`,
+      },
+      body: JSON.stringify({
+        question: 'Just give me the answer right now',
+        action: 'unlock_answer',
+      }),
+    });
+    expect(q2.status).toBe(200);
+    const d2 = await q2.json();
+    expect(d2.session.openQuestionState.hintsDelivered).toBe(2);
+    expect(d2.session.openQuestionState.answerUnlocked).toBe(false);
+    const msg2 = d2.session.messages[d2.session.messages.length - 1];
+    expect(msg2.kind).toBe('open_hint');
+    expect(msg2.openHintMeta.hintNumber).toBe(2);
+    expect(msg2.codeAnswer).toBeNull();
+
+    // Step 3: After 2 hints are delivered, full code and answer unlock cleanly
+    const q3 = await fetch(`${baseUrl}/api/v1/sessions/${session.id}/ask`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${sessionToken}`,
+      },
+      body: JSON.stringify({
+        question: 'I traced both sorted halves and pointer bounds. Show full code now.',
+        action: 'unlock_answer',
+      }),
+    });
+    expect(q3.status).toBe(200);
+    const d3 = await q3.json();
+    expect(d3.session.openQuestionState.answerUnlocked).toBe(true);
+    const msg3 = d3.session.messages[d3.session.messages.length - 1];
+    expect(msg3.kind).toBe('direct_answer');
+    expect(msg3.codeAnswer.code).toContain('function solve');
+
+    // Reveal Socratic solution, then ask another new coding question -> restarts fresh 2-hint gate!
     await fetch(`${baseUrl}/api/v1/sessions/${session.id}/show-solution`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${sessionToken}` },
     });
 
-    const q2 = await fetch(`${baseUrl}/api/v1/sessions/${session.id}/ask`, {
+    const newQ = await fetch(`${baseUrl}/api/v1/sessions/${session.id}/ask`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -850,8 +914,10 @@ describe('LearnWise AI Backend Integration & Six Official Evaluation Scenarios',
         question: 'Solve Knapsack DP in C++ and explain how state transitions work',
       }),
     });
-    expect(q2.status).toBe(200);
-    const d2 = await q2.json();
-    expect(d2.session.messages[d2.session.messages.length - 1].kind).toBe('direct_answer');
+    expect(newQ.status).toBe(200);
+    const dNew = await newQ.json();
+    expect(dNew.session.openQuestionState.hintsDelivered).toBe(1);
+    expect(dNew.session.openQuestionState.answerUnlocked).toBe(false);
+    expect(dNew.session.messages[dNew.session.messages.length - 1].kind).toBe('open_hint');
   });
 });

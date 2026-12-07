@@ -3,7 +3,9 @@ import { getServerConfig } from '../config/env.ts';
 import {
   buildAttemptEvaluationPrompt,
   buildClarificationPrompt,
+  buildOpenHintPrompt,
   buildOpenQuestionPrompt,
+  OPEN_CODING_HINT_SYSTEM_PROMPT,
   OPEN_CODING_QA_SYSTEM_PROMPT,
   SOCRATIC_SYSTEM_PROMPT,
 } from '../prompts/socraticPrompt.ts';
@@ -11,10 +13,12 @@ import {
   aiClarificationSchema,
   aiEvaluationSchema,
   aiOpenAnswerSchema,
+  aiOpenHintSchema,
 } from '../schemas/tutoringSchemas.ts';
 import type {
   AiEvaluationOutput,
   ConceptCard,
+  OpenQuestionHintOutput,
   OpenQuestionOutput,
   TutoringSession,
 } from '../types/tutoring.ts';
@@ -46,10 +50,18 @@ export interface TutoringAiEvaluator {
     conceptCard: ConceptCard,
     question: string,
   ): Promise<ClarificationOutput>;
+  answerOpenQuestionHint(
+    conceptCard: ConceptCard,
+    session: TutoringSession,
+    problemPrompt: string,
+    hintNumber: 1 | 2,
+    learnerNote: string | null,
+  ): Promise<OpenQuestionHintOutput>;
   answerOpenQuestion(
     conceptCard: ConceptCard,
     session: TutoringSession,
-    question: string,
+    problemPrompt: string,
+    learnerNote?: string | null,
   ): Promise<OpenQuestionOutput>;
 }
 
@@ -109,6 +121,26 @@ function buildSafeClarificationFallback(conceptCard: ConceptCard): Clarification
   return {
     answer: `${conceptCard.learningNotes.whatItIs} ${conceptCard.learningNotes.rangeReduction}`,
     follow_up_prompt: `How would you apply that rule to ${conceptCard.title.split(':')[0]} in the practice problem?`,
+  };
+}
+
+function buildSafeOpenHintFallback(
+  hintNumber: 1 | 2,
+  problemPrompt: string,
+): OpenQuestionHintOutput {
+  if (hintNumber === 1) {
+    return {
+      hint: `Hint 1 (Pattern & Intuition): Start by identifying the input structure, constraints, and brute-force baseline for "${problemPrompt.slice(0, 90)}", then ask what repeated work or invariant lets you skip unnecessary checks.`,
+      guiding_question:
+        'Which data structure or core invariant fits this problem best, and why?',
+      focus_concept: 'Problem Pattern & Invariant',
+    };
+  }
+  return {
+    hint: `Hint 2 (Algorithm & Edge Cases): Break the problem into initialization, loop/transition update rules, and boundary or termination conditions (such as empty input, duplicates, or off-by-one bounds) before writing code.`,
+    guiding_question:
+      'What state variables do you update each step, and when does your algorithm stop?',
+    focus_concept: 'Step Transition & Boundaries',
   };
 }
 
@@ -392,13 +424,83 @@ export function createGeminiTutoringEvaluator(): TutoringAiEvaluator {
       }
     },
 
+    async answerOpenQuestionHint(
+      conceptCard: ConceptCard,
+      session: TutoringSession,
+      problemPrompt: string,
+      hintNumber: 1 | 2,
+      learnerNote: string | null,
+    ): Promise<OpenQuestionHintOutput> {
+      const ai = getClient();
+      const prompt = buildOpenHintPrompt(
+        conceptCard,
+        session,
+        problemPrompt,
+        hintNumber,
+        learnerNote,
+      );
+
+      let rawText: string | undefined;
+      try {
+        const response = await runWithTransientRetry((model, timeoutMs) =>
+          withTimeout(
+            ai.models.generateContent({
+              model,
+              contents: prompt,
+              config: {
+                systemInstruction: OPEN_CODING_HINT_SYSTEM_PROMPT,
+                thinkingConfig: { thinkingLevel: getThinkingLevelForModel(model) },
+                responseMimeType: 'application/json',
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    hint: {
+                      type: Type.STRING,
+                      description:
+                        'Necessary logic-building hint without revealing the final answer or working code.',
+                    },
+                    guiding_question: {
+                      type: Type.STRING,
+                      description:
+                        'One focused question prompting the learner to reason through the next logic step.',
+                    },
+                    focus_concept: {
+                      type: Type.STRING,
+                      description: 'Short 2-5 word logic concept label.',
+                    },
+                  },
+                  required: ['hint', 'guiding_question', 'focus_concept'],
+                },
+              },
+            }),
+            timeoutMs,
+          ),
+        );
+        rawText = response.text;
+      } catch (error) {
+        mapAndThrowUpstreamError(error, 'OpenHint');
+      }
+
+      try {
+        const parsedJson = JSON.parse(stripJsonCodeFences(rawText ?? ''));
+        const validated = aiOpenHintSchema.safeParse(parsedJson);
+        if (!validated.success) {
+          return buildSafeOpenHintFallback(hintNumber, problemPrompt);
+        }
+        return validated.data;
+      } catch {
+        return buildSafeOpenHintFallback(hintNumber, problemPrompt);
+      }
+    },
+
     async answerOpenQuestion(
       conceptCard: ConceptCard,
       session: TutoringSession,
-      question: string,
+      problemPrompt: string,
+      learnerNote?: string | null,
     ): Promise<OpenQuestionOutput> {
       const ai = getClient();
-      const prompt = buildOpenQuestionPrompt(conceptCard, session, question);
+      const prompt = buildOpenQuestionPrompt(conceptCard, session, problemPrompt, learnerNote);
 
       let rawText: string | undefined;
       try {
@@ -462,7 +564,7 @@ export function createGeminiTutoringEvaluator(): TutoringAiEvaluator {
               complexity: '',
             };
           }
-          return buildSafeOpenQuestionFallback(conceptCard, question);
+          return buildSafeOpenQuestionFallback(conceptCard, problemPrompt);
         }
         return validated.data;
       } catch {
@@ -474,7 +576,7 @@ export function createGeminiTutoringEvaluator(): TutoringAiEvaluator {
             complexity: '',
           };
         }
-        return buildSafeOpenQuestionFallback(conceptCard, question);
+        return buildSafeOpenQuestionFallback(conceptCard, problemPrompt);
       }
     },
   };

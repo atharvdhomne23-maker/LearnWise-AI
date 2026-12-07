@@ -58,9 +58,19 @@ export const openAskBodySchema = z.object({
   question: z
     .string()
     .trim()
-    .min(1, 'Please enter a coding problem or question.')
+    .min(1, 'Please enter a coding problem, logic attempt, or question.')
     .max(4000, 'Please keep your question under 4,000 characters.'),
+  action: z
+    .enum(['auto', 'new_question', 'next_hint', 'unlock_answer'])
+    .optional()
+    .default('auto'),
   requestId: z.string().uuid().optional(),
+});
+
+export const aiOpenHintSchema = z.object({
+  hint: z.string().trim().min(5).max(2000),
+  guiding_question: z.string().trim().min(5).max(600),
+  focus_concept: z.string().trim().min(2).max(160),
 });
 
 export const aiOpenAnswerSchema = z.object({

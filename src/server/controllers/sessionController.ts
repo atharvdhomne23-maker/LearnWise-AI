@@ -29,11 +29,13 @@ import {
 import {
   applyAttemptTransition,
   applyClarificationTransition,
+  applyOpenHintTransition,
   applyOpenQuestionTransition,
   applyShowSolutionTransition,
   assertCanRequestClarification,
   assertCanShowSolution,
   assertCanSubmitAttempt,
+  resolveOpenQuestionStage,
   TutoringRuleError,
 } from '../tutoring/stateMachine.ts';
 import type { ConceptCard } from '../types/tutoring.ts';
@@ -345,8 +347,43 @@ export function createSessionController(
             };
           }
 
-          const answer = await evaluator.answerOpenQuestion(card, latest, parsed.data.question);
-          const transitioned = applyOpenQuestionTransition(latest, parsed.data.question, answer);
+          const resolution = resolveOpenQuestionStage(
+            latest,
+            parsed.data.question,
+            parsed.data.action,
+          );
+
+          let transitioned = latest;
+          if (resolution.stage === 'hint') {
+            const hintOutput = await evaluator.answerOpenQuestionHint(
+              card,
+              latest,
+              resolution.problemPrompt,
+              resolution.hintNumber,
+              resolution.learnerNote,
+            );
+            transitioned = applyOpenHintTransition(
+              latest,
+              resolution.problemPrompt,
+              resolution.hintNumber,
+              parsed.data.question,
+              hintOutput,
+            );
+          } else {
+            const answer = await evaluator.answerOpenQuestion(
+              card,
+              latest,
+              resolution.problemPrompt,
+              resolution.learnerNote,
+            );
+            transitioned = applyOpenQuestionTransition(
+              latest,
+              resolution.problemPrompt,
+              parsed.data.question,
+              answer,
+            );
+          }
+
           const withIdempotency = store.appendProcessedRequest(
             transitioned,
             parsed.data.requestId,

@@ -2,6 +2,7 @@ import type {
   AiEvaluationOutput,
   ConceptCard,
   ConversationEntry,
+  OpenQuestionHintOutput,
   OpenQuestionOutput,
   SessionStatus,
   TutoringSession,
@@ -285,17 +286,118 @@ export function applyShowSolutionTransition(
   };
 }
 
-export function applyOpenQuestionTransition(
+export type OpenAskAction = 'auto' | 'new_question' | 'next_hint' | 'unlock_answer';
+
+export function resolveOpenQuestionStage(
   session: TutoringSession,
   question: string,
-  output: OpenQuestionOutput,
+  action: OpenAskAction = 'auto',
+):
+  | { stage: 'hint'; hintNumber: 1 | 2; problemPrompt: string; learnerNote: string | null }
+  | { stage: 'answer'; problemPrompt: string; learnerNote: string | null } {
+  const current = session.openQuestionState ?? null;
+
+  if (!current || action === 'new_question' || (action === 'auto' && current.answerUnlocked)) {
+    return {
+      stage: 'hint',
+      hintNumber: 1,
+      problemPrompt: question,
+      learnerNote: null,
+    };
+  }
+
+  if (current.hintsDelivered < 2) {
+    const nextHintNum: 1 | 2 = current.hintsDelivered === 0 ? 1 : 2;
+    return {
+      stage: 'hint',
+      hintNumber: nextHintNum,
+      problemPrompt: current.problemPrompt,
+      learnerNote: question,
+    };
+  }
+
+  return {
+    stage: 'answer',
+    problemPrompt: current.problemPrompt,
+    learnerNote: question,
+  };
+}
+
+function sanitizeHintNoFullCode(raw: string): string {
+  return raw
+    .replace(/```[\s\S]*?```/g, '[Build the code step-by-step using this logic hint!]')
+    .trim();
+}
+
+export function applyOpenHintTransition(
+  session: TutoringSession,
+  problemPrompt: string,
+  hintNumber: 1 | 2,
+  userDisplayInput: string,
+  output: OpenQuestionHintOutput,
 ): TutoringSession {
   const now = new Date().toISOString();
   const learnerEntry: ConversationEntry = {
     id: crypto.randomUUID(),
     role: 'learner',
     kind: 'open_question',
-    content: question,
+    content: userDisplayInput,
+    turnNumber: session.turnCount,
+    timestamp: now,
+  };
+
+  const cleanHint = sanitizeHintNoFullCode(output.hint);
+  const cleanGuiding = sanitizeHintNoFullCode(output.guiding_question);
+
+  const tutorEntry: ConversationEntry = {
+    id: crypto.randomUUID(),
+    role: 'tutor',
+    kind: 'open_hint',
+    content: cleanHint,
+    turnNumber: session.turnCount,
+    timestamp: now,
+    openHintMeta: {
+      hintNumber,
+      totalHints: 2,
+      guidingQuestion: cleanGuiding,
+      focusConcept: output.focus_concept.trim() || 'Logic Building',
+    },
+    codeAnswer: null,
+  };
+
+  return {
+    ...session,
+    openQuestionState: {
+      problemPrompt,
+      hintsDelivered: hintNumber,
+      maxHints: 2,
+      answerUnlocked: false,
+    },
+    messages: [...session.messages, learnerEntry, tutorEntry],
+    updatedAt: Date.now(),
+  };
+}
+
+export function applyOpenQuestionTransition(
+  session: TutoringSession,
+  problemPrompt: string,
+  userDisplayInput: string,
+  output: OpenQuestionOutput,
+): TutoringSession {
+  if (!session.openQuestionState || session.openQuestionState.hintsDelivered < 2) {
+    throw new TutoringRuleError(
+      'You must receive both logic-building hints (Hint 1 and Hint 2) before unlocking the final answer.',
+      409,
+      'HINTS_REQUIRED_BEFORE_ANSWER',
+    );
+  }
+
+  const now = new Date().toISOString();
+  const learnerEntry: ConversationEntry = {
+    id: crypto.randomUUID(),
+    role: 'learner',
+    kind: 'open_question',
+    content: userDisplayInput,
     turnNumber: session.turnCount,
     timestamp: now,
   };
@@ -325,6 +427,12 @@ export function applyOpenQuestionTransition(
 
   return {
     ...session,
+    openQuestionState: {
+      problemPrompt,
+      hintsDelivered: 2,
+      maxHints: 2,
+      answerUnlocked: true,
+    },
     messages: [...session.messages, learnerEntry, tutorEntry],
     updatedAt: Date.now(),
   };
